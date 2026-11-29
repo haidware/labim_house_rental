@@ -462,8 +462,11 @@ class RentalHomePage extends StatefulWidget {
 }
 
 class _RentalHomePageState extends State<RentalHomePage> {
+  static const _listingsPerPage = 5;
+
   final _locationController = TextEditingController();
   final _cityController = TextEditingController();
+  final _resultsHeaderKey = GlobalKey();
   late final RentalApi _api;
   List<RentalListing> _listings = const [];
   List<String> _cities = const [];
@@ -472,6 +475,7 @@ class _RentalHomePageState extends State<RentalHomePage> {
   String _transactionType = 'all';
   String? _error;
   bool _loading = true;
+  int _currentPage = 0;
 
   @override
   void initState() {
@@ -492,6 +496,7 @@ class _RentalHomePageState extends State<RentalHomePage> {
     setState(() {
       _loading = true;
       _error = null;
+      _currentPage = 0;
     });
     try {
       final result = await _api.loadListings(
@@ -563,8 +568,101 @@ class _RentalHomePageState extends State<RentalHomePage> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void _changePage(int page) {
+    if (page == _currentPage) return;
+    setState(() => _currentPage = page);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final headerContext = _resultsHeaderKey.currentContext;
+      if (headerContext == null) return;
+      unawaited(
+        Scrollable.ensureVisible(
+          headerContext,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        ),
+      );
+    });
+  }
+
+  Widget _buildPagination() {
+    final totalItems = _listings.length;
+    final pageCount = (totalItems / _listingsPerPage).ceil();
+    final firstItem = _currentPage * _listingsPerPage + 1;
+    final lastItem = (firstItem + _listingsPerPage - 1).clamp(0, totalItems);
+    final itemLabel = widget.landProperties ? 'properties' : 'homes';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1100),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 16,
+            runSpacing: 10,
+            children: [
+              Text(
+                'Showing $firstItem–$lastItem of $totalItems $itemLabel',
+                style: const TextStyle(color: _muted, fontSize: 13),
+              ),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 4,
+                children: [
+                  IconButton(
+                    tooltip: 'Previous page',
+                    onPressed: _currentPage == 0
+                        ? null
+                        : () => _changePage(_currentPage - 1),
+                    icon: const Icon(Icons.chevron_left_rounded),
+                  ),
+                  for (var page = 0; page < pageCount; page++)
+                    Tooltip(
+                      message: 'Page ${page + 1}',
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(36, 38),
+                          padding: EdgeInsets.zero,
+                          foregroundColor: page == _currentPage
+                              ? Colors.white
+                              : _teal,
+                          backgroundColor: page == _currentPage
+                              ? _teal
+                              : Colors.transparent,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                        ),
+                        onPressed: () => _changePage(page),
+                        child: Text('${page + 1}'),
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: 'Next page',
+                    onPressed: _currentPage >= pageCount - 1
+                        ? null
+                        : () => _changePage(_currentPage + 1),
+                    icon: const Icon(Icons.chevron_right_rounded),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final firstListingIndex = _currentPage * _listingsPerPage;
+    final pageListings = _listings
+        .skip(firstListingIndex)
+        .take(_listingsPerPage)
+        .toList();
+
     return Scaffold(
       body: CustomScrollView(
         slivers: [
@@ -629,19 +727,21 @@ class _RentalHomePageState extends State<RentalHomePage> {
                       ),
                       delegate: SliverChildBuilderDelegate(
                         (context, index) => _ListingCard(
-                          listing: _listings[index],
-                          onShare: _listings[index].slug.isEmpty
+                          listing: pageListings[index],
+                          onShare: pageListings[index].slug.isEmpty
                               ? null
-                              : () => _shareListing(_listings[index]),
+                              : () => _shareListing(pageListings[index]),
                           onRequestViewing: () =>
-                              _showInspectionRequest(_listings[index]),
+                              _showInspectionRequest(pageListings[index]),
                         ),
-                        childCount: _listings.length,
+                        childCount: pageListings.length,
                       ),
                     );
                   },
                 ),
               ),
+            if (_error == null && !_loading && _listings.isNotEmpty)
+              SliverToBoxAdapter(child: _buildPagination()),
             SliverToBoxAdapter(child: _buildInfo()),
             SliverToBoxAdapter(child: _buildFooter()),
           ],
@@ -1092,6 +1192,7 @@ class _RentalHomePageState extends State<RentalHomePage> {
   }
 
   Widget _buildResultsHeader() => Padding(
+    key: _resultsHeaderKey,
     padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
     child: Center(
       child: ConstrainedBox(

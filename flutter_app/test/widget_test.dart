@@ -162,6 +162,66 @@ void main() {
     },
   );
 
+  testWidgets('home listings paginate five at a time', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RentalHomePage(
+          api: RentalApi(
+            client: MockClient(
+              (_) async => _paginatedListingsResponse(landProperties: false),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final scrollable = find
+        .descendant(
+          of: find.byType(CustomScrollView).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+
+    await tester.scrollUntilVisible(
+      find.byTooltip('Next page'),
+      500,
+      scrollable: scrollable,
+    );
+    await tester.ensureVisible(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+    expect(find.text('Showing 1–5 of 12 homes'), findsOneWidget);
+    expect(find.text('Home listing 6'), findsNothing);
+
+    await tester.scrollUntilVisible(
+      find.byTooltip('Next page'),
+      500,
+      scrollable: scrollable,
+    );
+    await tester.ensureVisible(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Home listing 6'));
+    await tester.pumpAndSettle();
+    expect(find.text('Home listing 6'), findsOneWidget);
+    expect(find.text('Home listing 1'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.byTooltip('Next page'),
+      500,
+      scrollable: scrollable,
+    );
+    await tester.ensureVisible(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+    expect(find.text('Showing 6–10 of 12 homes'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('rental gallery places video before photos and plays inline', (
     tester,
   ) async {
@@ -259,6 +319,67 @@ void main() {
     expect(find.byTooltip('Copy share link'), findsOneWidget);
     expect(find.byTooltip('Play property video'), findsOneWidget);
     expect(find.text('1/2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('land/property listings paginate five at a time', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RentalHomePage(
+          landProperties: true,
+          api: RentalApi(
+            client: MockClient(
+              (_) async => _paginatedListingsResponse(landProperties: true),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final scrollable = find
+        .descendant(
+          of: find.byType(CustomScrollView).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+
+    await tester.scrollUntilVisible(
+      find.byTooltip('Next page'),
+      500,
+      scrollable: scrollable,
+    );
+    await tester.ensureVisible(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+    expect(find.text('Showing 1–5 of 12 properties'), findsOneWidget);
+    expect(find.text('Property listing 6'), findsNothing);
+
+    await tester.scrollUntilVisible(
+      find.byTooltip('Next page'),
+      500,
+      scrollable: scrollable,
+    );
+    await tester.ensureVisible(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Property listing 6'));
+    await tester.pumpAndSettle();
+    expect(find.text('Property listing 6'), findsOneWidget);
+    expect(find.text('Property listing 1'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.byTooltip('Next page'),
+      500,
+      scrollable: scrollable,
+    );
+    await tester.ensureVisible(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+    expect(find.text('Showing 6–10 of 12 properties'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -581,3 +702,35 @@ http.Response _landListingResponse() => http.Response(
   200,
   headers: {'content-type': 'application/json'},
 );
+
+http.Response _paginatedListingsResponse({required bool landProperties}) =>
+    http.Response(
+      jsonEncode({
+        'csrf_token': 'csrf-test-token',
+        'cities': ['Lagos'],
+        'listing_count': 12,
+        'listings': [
+          for (var index = 1; index <= 12; index++)
+            {
+              'id': '${landProperties ? 'land' : 'home'}-$index',
+              'slug': 'listing-$index',
+              'title': '${landProperties ? 'Property' : 'Home'} listing $index',
+              'description': 'A verified listing.',
+              'address': '$index Test Street',
+              'city': 'Lagos',
+              'state': 'Lagos',
+              'category': landProperties ? 'land' : 'home',
+              'transaction_type': landProperties ? 'sale' : 'rent',
+              'property_type': landProperties ? 'Residential land' : 'House',
+              'bedrooms': landProperties ? 0 : 3,
+              'bathrooms': landProperties ? 0 : 2,
+              'annual_rent': landProperties ? 0 : 1200000,
+              'monthly_rent': landProperties ? 0 : 100000,
+              'sale_price': landProperties ? 9000000 : 0,
+              'photos': <Map<String, dynamic>>[],
+            },
+        ],
+      }),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
