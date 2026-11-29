@@ -9,7 +9,7 @@ import secrets
 from datetime import timedelta
 from functools import wraps
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 from django.conf import settings
@@ -163,7 +163,11 @@ def _verified_inspection_payment(reference, email, listing):
         or data.get("amount") != INSPECTION_FEE_KOBO
         or data.get("currency") != "NGN"
         or not isinstance(customer, dict)
-        or str(customer.get("email", "")).casefold() != email.casefold()
+        or not str(customer.get("email", "")).strip()
+        or (
+            email
+            and str(customer.get("email", "")).casefold() != email.casefold()
+        )
         or not isinstance(metadata, dict)
         or str(metadata.get("listing_id")) != str(listing["id"])
         or metadata.get("listing_slug") != listing["slug"]
@@ -577,12 +581,25 @@ def public_api_inspection_payment_initialize(request, slug):
         )
 
     reference = f"NRINS-{uuid4().hex}"
+    callback_parts = urlsplit(settings.PAYSTACK_CALLBACK_URL)
+    callback_query = dict(parse_qsl(callback_parts.query, keep_blank_values=True))
+    callback_query.update({
+        "inspection_payment": "1",
+        "inspection_listing": listing["slug"],
+        "inspection_category": listing.get("category", "home"),
+    })
     payment_payload = {
         "email": form.cleaned_data["email"],
         "amount": INSPECTION_FEE_KOBO,
         "currency": "NGN",
         "reference": reference,
-        "callback_url": settings.PAYSTACK_CALLBACK_URL,
+        "callback_url": urlunsplit((
+            callback_parts.scheme,
+            callback_parts.netloc,
+            callback_parts.path,
+            urlencode(callback_query),
+            callback_parts.fragment,
+        )),
         "metadata": {
             "purpose": "inspection_request",
             "listing_id": str(listing["id"]),
@@ -630,7 +647,8 @@ def public_api_inspection_payment_verify(request, slug):
         return JsonResponse({"error": "Send the payment details as JSON."}, status=400)
     form = PublicInspectionPaymentForm(data=payload)
     reference = str(payload.get("reference", "")).strip()
-    if not form.is_valid() or not reference:
+    email = str(payload.get("email", "")).strip()
+    if (email and not form.is_valid()) or not reference:
         return JsonResponse(
             {"error": "Enter the checkout email and payment reference."},
             status=400,
@@ -642,9 +660,9 @@ def public_api_inspection_payment_verify(request, slug):
             status=503,
         )
     try:
-        _verified_inspection_payment(
+        payment = _verified_inspection_payment(
             reference,
-            form.cleaned_data["email"],
+            email or None,
             listing,
         )
     except PaystackPaymentNotConfirmed:
@@ -672,7 +690,17 @@ def public_api_inspection_payment_verify(request, slug):
             {"error": "Paystack verification is temporarily unavailable."},
             status=503,
         )
-    return JsonResponse({"verified": True, "reference": reference})
+    customer_email = str((payment.get("customer") or {}).get("email", "")).strip()
+    if not PublicInspectionPaymentForm(data={"email": customer_email}).is_valid():
+        return JsonResponse(
+            {"error": "Paystack did not return a valid payment email."},
+            status=400,
+        )
+    return JsonResponse({
+        "verified": True,
+        "reference": reference,
+        "email": customer_email,
+    })
 
 
 @require_POST

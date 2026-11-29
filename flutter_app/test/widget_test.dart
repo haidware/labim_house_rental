@@ -622,7 +622,11 @@ void main() {
                   );
                 }
                 return http.Response(
-                  jsonEncode({'verified': true, 'reference': paymentReference}),
+                  jsonEncode({
+                    'verified': true,
+                    'reference': paymentReference,
+                    'email': 'guest@example.com',
+                  }),
                   200,
                   headers: {'content-type': 'application/json'},
                 );
@@ -768,6 +772,80 @@ void main() {
     expect(find.textContaining('inspection request was saved'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Paystack callback returns to the inspection form automatically',
+    (tester) async {
+      var verificationAttempts = 0;
+      final requests = <http.Request>[];
+      const paymentReference = 'NRINS-cccccccccccccccccccccccccccccccc';
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RentalHomePage(
+            initialListingSlug: 'verified-family-home',
+            initialPaymentReference: paymentReference,
+            api: RentalApi(
+              client: MockClient((request) async {
+                requests.add(request);
+                if (request.url.path == '/api/public/listings/') {
+                  return _listingResponse();
+                }
+                if (request.url.path.endsWith('/views/')) {
+                  return http.Response('{}', 200);
+                }
+                if (request.url.path.endsWith('/inspection-payments/verify/')) {
+                  verificationAttempts++;
+                  if (verificationAttempts == 1) {
+                    expect(
+                      jsonDecode(request.body).containsKey('email'),
+                      isFalse,
+                    );
+                    return http.Response(
+                      jsonEncode({'error': 'Payment is still processing.'}),
+                      402,
+                      headers: {'content-type': 'application/json'},
+                    );
+                  }
+                  return http.Response(
+                    jsonEncode({
+                      'verified': true,
+                      'reference': paymentReference,
+                      'email': 'guest@example.com',
+                    }),
+                    200,
+                    headers: {'content-type': 'application/json'},
+                  );
+                }
+                return http.Response('{}', 404);
+              }),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(verificationAttempts, 1);
+      expect(find.textContaining('Confirming your payment'), findsOneWidget);
+      expect(find.text('Email address'), findsNothing);
+
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      expect(verificationAttempts, 2);
+      expect(find.text('Full name'), findsOneWidget);
+      expect(find.text('Pay inspection request fee'), findsNothing);
+      expect(
+        requests.where(
+          (request) => request.url.path.endsWith('/inspection-requests/'),
+        ),
+        isEmpty,
+      );
+    },
+  );
 
   testWidgets('unverified inspection payment keeps the request form locked', (
     tester,

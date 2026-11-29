@@ -631,6 +631,16 @@ class SupabaseApiWorkflowTests(TestCase):
         self.assertEqual(payload["metadata"]["listing_id"], "listing-1")
         self.assertEqual(payload["metadata"]["listing_slug"], "lagos-home")
         self.assertEqual(payload["metadata"]["purpose"], "inspection_request")
+        callback = urlsplit(payload["callback_url"])
+        self.assertEqual(callback.netloc, "rental.naijarooms.com")
+        self.assertEqual(
+            parse_qs(callback.query),
+            {
+                "inspection_payment": ["1"],
+                "inspection_listing": ["lagos-home"],
+                "inspection_category": ["home"],
+            },
+        )
 
     @patch("rentals.api_views._paystack_api_request")
     @patch("rentals.api_views.listing_by_slug")
@@ -674,6 +684,56 @@ class SupabaseApiWorkflowTests(TestCase):
         self.assertEqual(response.json(), {
             "verified": True,
             "reference": reference,
+            "email": "guest@example.com",
+        })
+        self.assertEqual(
+            paystack_request.call_args.args,
+            ("GET", f"transaction/verify/{reference}"),
+        )
+
+    @patch("rentals.api_views._paystack_api_request")
+    @patch("rentals.api_views.listing_by_slug")
+    @override_settings(PAYSTACK_SECRET_KEY="sk_test_rental")
+    def test_flutter_inspection_payment_callback_verifies_without_email(
+        self,
+        listing_by_slug,
+        paystack_request,
+    ):
+        listing_by_slug.return_value = {
+            "id": "listing-1",
+            "slug": "lagos-home",
+            "category": "home",
+            "transaction_type": "rent",
+            "landlord_whatsapp": "+2348099999999",
+        }
+        reference = "NRINS-" + "c" * 32
+        paystack_request.return_value = {
+            "status": "success",
+            "reference": reference,
+            "amount": 5_000_000,
+            "currency": "NGN",
+            "customer": {"email": "guest@example.com"},
+            "metadata": {
+                "purpose": "inspection_request",
+                "listing_id": "listing-1",
+                "listing_slug": "lagos-home",
+            },
+        }
+
+        response = self.client.post(
+            reverse(
+                "public_api_inspection_payment_verify",
+                args=("lagos-home",),
+            ),
+            data={"reference": reference},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "verified": True,
+            "reference": reference,
+            "email": "guest@example.com",
         })
         self.assertEqual(
             paystack_request.call_args.args,
