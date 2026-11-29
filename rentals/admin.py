@@ -67,7 +67,16 @@ class InspectionRequestAdmin(admin.ModelAdmin):
         "listing__title",
         "staff_notes",
     )
-    readonly_fields = ("created_at", "updated_at")
+    readonly_fields = (
+        "payment_reference",
+        "payment_amount_kobo",
+        "payment_currency",
+        "refund_status",
+        "refund_reference",
+        "refund_notes",
+        "created_at",
+        "updated_at",
+    )
     list_editable = ("status",)
 
 

@@ -478,12 +478,14 @@ class SupabaseApiWorkflowTests(TestCase):
         self.assertIn("terms_accepted", response.json()["errors"])
         insert_record.assert_not_called()
 
+    @patch("rentals.api_views._verified_inspection_payment")
     @patch("rentals.api_views.insert")
     @patch("rentals.api_views.listing_by_slug")
     def test_flutter_inspection_request_is_saved(
         self,
         listing_by_slug,
         insert_record,
+        verify_payment,
     ):
         listing_by_slug.return_value = {
             "id": "listing-1",
@@ -499,6 +501,7 @@ class SupabaseApiWorkflowTests(TestCase):
                 "phone": "+2348012345678",
                 "preferred_date": "2026-11-01",
                 "message": "Please call before visiting.",
+                "payment_reference": "NRINS-" + "a" * 32,
             },
             content_type="application/json",
         )
@@ -510,13 +513,19 @@ class SupabaseApiWorkflowTests(TestCase):
         self.assertEqual(table, "rental_inspection_requests")
         self.assertEqual(values["listing_id"], "listing-1")
         self.assertEqual(values["preferred_date"], "2026-11-01")
+        self.assertEqual(values["payment_reference"], "NRINS-" + "a" * 32)
+        self.assertEqual(values["payment_amount_kobo"], 5_000_000)
+        self.assertEqual(values["payment_currency"], "NGN")
+        verify_payment.assert_called_once()
 
+    @patch("rentals.api_views._verified_inspection_payment")
     @patch("rentals.api_views.insert")
     @patch("rentals.api_views.listing_by_slug")
     def test_flutter_inspection_request_accepts_published_land_for_sale(
         self,
         listing_by_slug,
         insert_record,
+        verify_payment,
     ):
         listing_by_slug.return_value = {
             "id": "land-1",
@@ -531,6 +540,7 @@ class SupabaseApiWorkflowTests(TestCase):
                 "email": "guest@example.com",
                 "phone": "+2348012345678",
                 "preferred_date": "2026-11-01",
+                "payment_reference": "NRINS-" + "b" * 32,
             },
             content_type="application/json",
         )
@@ -540,6 +550,135 @@ class SupabaseApiWorkflowTests(TestCase):
             insert_record.call_args.args[1]["listing_id"],
             "land-1",
         )
+        verify_payment.assert_called_once()
+
+    @patch("rentals.api_views._paystack_api_request")
+    @patch("rentals.api_views.listing_by_slug")
+    @override_settings(PAYSTACK_SECRET_KEY="sk_test_rental")
+    def test_flutter_inspection_payment_initializes_fixed_amount_for_listing(
+        self,
+        listing_by_slug,
+        paystack_request,
+    ):
+        listing_by_slug.return_value = {
+            "id": "listing-1",
+            "slug": "lagos-home",
+            "category": "home",
+            "transaction_type": "rent",
+            "landlord_whatsapp": "+2348099999999",
+        }
+        def initialize_payment(_method, _path, *, payload):
+            return {
+                "authorization_url":
+                    "https://checkout.paystack.com/checkout-token",
+                "reference": payload["reference"],
+            }
+
+        paystack_request.side_effect = initialize_payment
+
+        response = self.client.post(
+            reverse(
+                "public_api_inspection_payment_initialize",
+                args=("lagos-home",),
+            ),
+            data={"email": "guest@example.com"},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        reference = response.json()["reference"]
+        self.assertRegex(reference, r"^NRINS-[a-f0-9]{32}$")
+        self.assertEqual(paystack_request.call_args.kwargs["payload"]["reference"], reference)
+        method, path = paystack_request.call_args.args
+        self.assertEqual(method, "POST")
+        self.assertEqual(path, "transaction/initialize")
+        payload = paystack_request.call_args.kwargs["payload"]
+        self.assertEqual(payload["email"], "guest@example.com")
+        self.assertEqual(payload["amount"], 5_000_000)
+        self.assertEqual(payload["currency"], "NGN")
+        self.assertEqual(payload["metadata"]["listing_id"], "listing-1")
+        self.assertEqual(payload["metadata"]["listing_slug"], "lagos-home")
+        self.assertEqual(payload["metadata"]["purpose"], "inspection_request")
+
+    @patch("rentals.api_views._paystack_api_request")
+    @patch("rentals.api_views.listing_by_slug")
+    @override_settings(PAYSTACK_SECRET_KEY="sk_test_rental")
+    def test_flutter_inspection_payment_verify_requires_paystack_success(
+        self,
+        listing_by_slug,
+        paystack_request,
+    ):
+        listing_by_slug.return_value = {
+            "id": "listing-1",
+            "slug": "lagos-home",
+            "category": "home",
+            "transaction_type": "rent",
+            "landlord_whatsapp": "+2348099999999",
+        }
+        reference = "NRINS-" + "d" * 32
+        paystack_request.return_value = {
+            "status": "success",
+            "reference": reference,
+            "amount": 5_000_000,
+            "currency": "NGN",
+            "customer": {"email": "guest@example.com"},
+            "metadata": {
+                "purpose": "inspection_request",
+                "listing_id": "listing-1",
+                "listing_slug": "lagos-home",
+            },
+        }
+
+        response = self.client.post(
+            reverse(
+                "public_api_inspection_payment_verify",
+                args=("lagos-home",),
+            ),
+            data={"email": "guest@example.com", "reference": reference},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "verified": True,
+            "reference": reference,
+        })
+        self.assertEqual(
+            paystack_request.call_args.args,
+            ("GET", f"transaction/verify/{reference}"),
+        )
+
+    @patch("rentals.api_views._verified_inspection_payment")
+    @patch("rentals.api_views.insert")
+    @patch("rentals.api_views.listing_by_slug")
+    def test_flutter_inspection_rejects_submission_without_confirmed_payment(
+        self,
+        listing_by_slug,
+        insert_record,
+        verify_payment,
+    ):
+        listing_by_slug.return_value = {
+            "id": "listing-1",
+            "category": "home",
+            "transaction_type": "rent",
+            "landlord_whatsapp": "+2348099999999",
+        }
+        verify_payment.side_effect = api_views.PaystackPaymentNotConfirmed
+
+        response = self.client.post(
+            reverse("public_api_inspection_request", args=("lagos-home",)),
+            data={
+                "guest_name": "Guest Example",
+                "email": "guest@example.com",
+                "phone": "+2348012345678",
+                "preferred_date": "2026-11-01",
+                "payment_reference": "NRINS-" + "e" * 32,
+            },
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 402)
+        insert_record.assert_not_called()
 
     @patch("rentals.api_views.insert")
     @patch("rentals.api_views.listing_by_slug")
@@ -674,7 +813,20 @@ class SupabaseApiWorkflowTests(TestCase):
                 },
             ],
             "rental_property_listing_requests": [],
-            "rental_inspection_requests": [],
+            "rental_inspection_requests": [
+                {
+                    "id": 41,
+                    "listing_id": 17,
+                    "guest_name": "Guest Example",
+                    "email": "guest@example.com",
+                    "phone": "+2348012345678",
+                    "status": "new",
+                    "refund_status": "not_requested",
+                    "payment_reference": "NRINS-" + "a" * 32,
+                    "payment_amount_kobo": 5_000_000,
+                    "payment_currency": "NGN",
+                },
+            ],
             "rental_api_owner_profiles": [],
         }
 
@@ -726,6 +878,200 @@ class SupabaseApiWorkflowTests(TestCase):
                 )
         self.assertContains(response, "All time: 12 views / 8 unique visitors")
         self.assertContains(response, "All time: 5 views / 4 unique visitors")
+        self.assertContains(response, "₦5,000 paid")
+        self.assertContains(response, "Refund decision")
+        self.assertContains(response, "Refunds require staff confirmation")
+
+    @patch(
+        "rentals.api_views.update",
+        return_value={"id": 41, "refund_status": "eligible"},
+    )
+    @patch(
+        "rentals.api_views.row_by_id",
+        side_effect=[
+            {
+                "id": 41,
+                "listing_id": 17,
+                "refund_status": "not_requested",
+                "payment_reference": "NRINS-" + "a" * 32,
+                "payment_amount_kobo": 5_000_000,
+                "payment_currency": "NGN",
+            },
+            {"id": 17, "status": "published"},
+        ],
+    )
+    def test_staff_can_approve_refund_for_paid_property_still_listed(
+        self,
+        row_by_id,
+        update_record,
+    ):
+        self.client.post(
+            reverse("accounts:login"),
+            {
+                "username": "rooms-staff",
+                "password": "test-only-password-123",
+            },
+        )
+
+        response = self.client.post(
+            reverse("staff_update_record", args=("inspection", "41")),
+            {
+                "status": "new",
+                "staff_notes": "",
+                "refund_status": "eligible",
+                "refund_notes": "Confirmed unavailable with the landlord.",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        update_record.assert_called_once_with(
+            "rental_inspection_requests",
+            "41",
+            {
+                "status": "new",
+                "staff_notes": "",
+                "refund_status": "eligible",
+                "refund_notes": "Confirmed unavailable with the landlord.",
+            },
+        )
+        self.assertEqual(row_by_id.call_count, 2)
+
+    @patch("rentals.api_views.update")
+    @patch(
+        "rentals.api_views.row_by_id",
+        side_effect=[
+            {
+                "id": 41,
+                "listing_id": 17,
+                "refund_status": "not_requested",
+                "payment_reference": "NRINS-" + "a" * 32,
+                "payment_amount_kobo": 5_000_000,
+                "payment_currency": "NGN",
+            },
+            {"id": 17, "status": "rented"},
+        ],
+    )
+    def test_staff_cannot_approve_refund_when_listing_is_not_published(
+        self,
+        row_by_id,
+        update_record,
+    ):
+        self.client.post(
+            reverse("accounts:login"),
+            {
+                "username": "rooms-staff",
+                "password": "test-only-password-123",
+            },
+        )
+
+        response = self.client.post(
+            reverse("staff_update_record", args=("inspection", "41")),
+            {
+                "status": "new",
+                "staff_notes": "",
+                "refund_status": "eligible",
+                "refund_notes": "Confirmed unavailable with the landlord.",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        update_record.assert_not_called()
+        self.assertEqual(row_by_id.call_count, 2)
+
+    @patch("rentals.api_views.update")
+    @patch(
+        "rentals.api_views.row_by_id",
+        side_effect=[
+            {
+                "id": 41,
+                "listing_id": 17,
+                "refund_status": "not_requested",
+            },
+            {"id": 17, "status": "published"},
+        ],
+    )
+    def test_staff_cannot_approve_refund_without_verified_payment(
+        self,
+        row_by_id,
+        update_record,
+    ):
+        self.client.post(
+            reverse("accounts:login"),
+            {
+                "username": "rooms-staff",
+                "password": "test-only-password-123",
+            },
+        )
+
+        response = self.client.post(
+            reverse("staff_update_record", args=("inspection", "41")),
+            {
+                "status": "new",
+                "staff_notes": "",
+                "refund_status": "eligible",
+                "refund_notes": "Confirmed unavailable with the landlord.",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        update_record.assert_not_called()
+        self.assertEqual(row_by_id.call_count, 2)
+
+    @patch(
+        "rentals.api_views.update",
+        return_value={"id": 41, "refund_status": "refunded"},
+    )
+    @patch(
+        "rentals.api_views.row_by_id",
+        side_effect=[
+            {
+                "id": 41,
+                "listing_id": 17,
+                "refund_status": "eligible",
+                "payment_reference": "NRINS-" + "a" * 32,
+                "payment_amount_kobo": 5_000_000,
+                "payment_currency": "NGN",
+            },
+            {"id": 17, "status": "published"},
+        ],
+    )
+    def test_staff_records_manual_paystack_refund_reference(
+        self,
+        row_by_id,
+        update_record,
+    ):
+        self.client.post(
+            reverse("accounts:login"),
+            {
+                "username": "rooms-staff",
+                "password": "test-only-password-123",
+            },
+        )
+
+        response = self.client.post(
+            reverse("staff_update_record", args=("inspection", "41")),
+            {
+                "status": "new",
+                "staff_notes": "",
+                "refund_status": "refunded",
+                "refund_notes": "Refund issued manually in Paystack.",
+                "refund_reference": "RFD-12345",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        update_record.assert_called_once_with(
+            "rental_inspection_requests",
+            "41",
+            {
+                "status": "new",
+                "staff_notes": "",
+                "refund_status": "refunded",
+                "refund_notes": "Refund issued manually in Paystack.",
+                "refund_reference": "RFD-12345",
+            },
+        )
+        self.assertEqual(row_by_id.call_count, 2)
 
     @patch(
         "rentals.api_views.delete_row",

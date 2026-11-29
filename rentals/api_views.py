@@ -24,6 +24,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
+import httpx
 from httpx import HTTPError
 from postgrest.exceptions import APIError
 from storage3.exceptions import StorageException
@@ -36,7 +37,7 @@ from .api_forms import (
     StaffRentalListingForm,
     StaffLoginForm,
 )
-from .models import OwnerProfile, RentalListing
+from .models import InspectionRequest, OwnerProfile, RentalListing
 from .supabase_api import (
     admin_client,
     auth_client,
@@ -54,7 +55,7 @@ from .supabase_api import (
     upload_listing_photo,
     upload_listing_video,
 )
-from .forms import PublicInspectionRequestForm
+from .forms import PublicInspectionPaymentForm, PublicInspectionRequestForm
 from .upload_limits import (
     MAX_LISTING_PHOTOS,
     MAX_LISTING_VIDEO_DURATION_SECONDS,
@@ -64,6 +65,113 @@ from .upload_limits import (
 
 logger = logging.getLogger(__name__)
 
+INSPECTION_FEE_KOBO = 5_000_000
+INSPECTION_PAYMENT_REFERENCE_PATTERN = re.compile(r"^NRINS-[a-f0-9]{32}$")
+PAYSTACK_API_BASE = "https://api.paystack.co"
+
+
+class PaystackGatewayUnavailable(Exception):
+    pass
+
+
+class PaystackPaymentNotConfirmed(Exception):
+    pass
+
+
+class PaystackPaymentMismatch(Exception):
+    pass
+
+
+def _paystack_api_request(method, path, *, payload=None):
+    if not settings.PAYSTACK_SECRET_KEY:
+        logger.error("PAYSTACK_SECRET_KEY is not configured.")
+        raise PaystackGatewayUnavailable
+    try:
+        response = httpx.request(
+            method,
+            f"{PAYSTACK_API_BASE}/{path.lstrip('/')}",
+            headers={
+                "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=15,
+        )
+        response.raise_for_status()
+        body = response.json()
+    except (HTTPError, ValueError):
+        logger.exception("Paystack API request failed.")
+        raise PaystackGatewayUnavailable from None
+    if not isinstance(body, dict) or not body.get("status"):
+        logger.error("Paystack returned an unsuccessful API response.")
+        raise PaystackGatewayUnavailable
+    data = body.get("data")
+    if not isinstance(data, dict):
+        logger.error("Paystack returned an invalid transaction response.")
+        raise PaystackGatewayUnavailable
+    return data
+
+
+def _inspection_listing(slug):
+    listing = listing_by_slug(slug, published_only=True)
+    if (
+        not listing
+        or listing.get("category")
+        not in (RentalListing.Category.HOME, RentalListing.Category.LAND)
+        or listing.get("transaction_type")
+        not in (
+            RentalListing.TransactionType.RENT,
+            RentalListing.TransactionType.SALE,
+        )
+    ):
+        raise Http404
+    return listing
+
+
+def _inspection_listing_has_landlord_whatsapp(listing):
+    whatsapp_number = "".join(
+        character
+        for character in (listing.get("landlord_whatsapp") or "")
+        if character.isdigit()
+    )
+    return 8 <= len(whatsapp_number) <= 15
+
+
+def _verified_inspection_payment(reference, email, listing):
+    if not INSPECTION_PAYMENT_REFERENCE_PATTERN.fullmatch(reference):
+        raise PaystackPaymentMismatch
+    try:
+        data = _paystack_api_request(
+            "GET",
+            f"transaction/verify/{reference}",
+        )
+    except PaystackGatewayUnavailable:
+        raise
+    if data.get("status") != "success":
+        raise PaystackPaymentNotConfirmed
+
+    metadata = data.get("metadata") or {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except json.JSONDecodeError:
+            metadata = {}
+    customer = data.get("customer") or {}
+    if (
+        data.get("reference") != reference
+        or data.get("amount") != INSPECTION_FEE_KOBO
+        or data.get("currency") != "NGN"
+        or not isinstance(customer, dict)
+        or str(customer.get("email", "")).casefold() != email.casefold()
+        or not isinstance(metadata, dict)
+        or str(metadata.get("listing_id")) != str(listing["id"])
+        or metadata.get("listing_slug") != listing["slug"]
+        or metadata.get("purpose") != "inspection_request"
+    ):
+        raise PaystackPaymentMismatch
+    return data
+
+
 LISTING_STATUS_LABELS = dict(RentalListing.PublicationStatus.choices)
 INSPECTION_STATUS_LABELS = dict((
     ("new", "New"),
@@ -72,6 +180,7 @@ INSPECTION_STATUS_LABELS = dict((
     ("completed", "Completed"),
     ("cancelled", "Cancelled"),
 ))
+REFUND_STATUS_LABELS = dict(InspectionRequest.RefundStatus.choices)
 OWNER_STATUS_LABELS = dict(OwnerProfile.AccountStatus.choices)
 PROPERTY_REQUEST_STATUS_LABELS = {
     "new": "New request",
@@ -434,6 +543,131 @@ def public_api_property_request(request):
 
 
 @require_POST
+def public_api_inspection_payment_initialize(request, slug):
+    payload = _json_payload(request)
+    if payload is None:
+        return JsonResponse({"error": "Send the payment details as JSON."}, status=400)
+    form = PublicInspectionPaymentForm(data=payload)
+    if not form.is_valid():
+        return JsonResponse(
+            {
+                "error": "Enter a valid email address to continue to Paystack.",
+                "errors": _form_errors(form),
+            },
+            status=400,
+        )
+    listing = _inspection_listing(slug)
+    if not _inspection_listing_has_landlord_whatsapp(listing):
+        return JsonResponse(
+            {
+                "error": (
+                    "The landlord WhatsApp number is not configured for this "
+                    "listing. Please contact NaijaRooms."
+                )
+            },
+            status=503,
+        )
+
+    reference = f"NRINS-{uuid4().hex}"
+    payment_payload = {
+        "email": form.cleaned_data["email"],
+        "amount": INSPECTION_FEE_KOBO,
+        "currency": "NGN",
+        "reference": reference,
+        "callback_url": settings.PAYSTACK_CALLBACK_URL,
+        "metadata": {
+            "purpose": "inspection_request",
+            "listing_id": str(listing["id"]),
+            "listing_slug": listing["slug"],
+        },
+    }
+    try:
+        payment = _paystack_api_request(
+            "POST",
+            "transaction/initialize",
+            payload=payment_payload,
+        )
+    except PaystackGatewayUnavailable:
+        return JsonResponse(
+            {"error": "Paystack is temporarily unavailable. Please try again."},
+            status=503,
+        )
+    authorization_url = payment.get("authorization_url", "")
+    parsed_url = urlsplit(authorization_url)
+    if (
+        parsed_url.scheme != "https"
+        or parsed_url.hostname != "checkout.paystack.com"
+        or payment.get("reference") != reference
+    ):
+        logger.error("Paystack returned an invalid inspection checkout URL.")
+        return JsonResponse(
+            {"error": "Paystack could not start this payment. Please try again."},
+            status=502,
+        )
+    return JsonResponse(
+        {
+            "authorization_url": authorization_url,
+            "reference": reference,
+            "amount_kobo": INSPECTION_FEE_KOBO,
+            "currency": "NGN",
+        },
+        status=201,
+    )
+
+
+@require_POST
+def public_api_inspection_payment_verify(request, slug):
+    payload = _json_payload(request)
+    if payload is None:
+        return JsonResponse({"error": "Send the payment details as JSON."}, status=400)
+    form = PublicInspectionPaymentForm(data=payload)
+    reference = str(payload.get("reference", "")).strip()
+    if not form.is_valid() or not reference:
+        return JsonResponse(
+            {"error": "Enter the checkout email and payment reference."},
+            status=400,
+        )
+    listing = _inspection_listing(slug)
+    if not _inspection_listing_has_landlord_whatsapp(listing):
+        return JsonResponse(
+            {"error": "The landlord WhatsApp number is unavailable for this listing."},
+            status=503,
+        )
+    try:
+        _verified_inspection_payment(
+            reference,
+            form.cleaned_data["email"],
+            listing,
+        )
+    except PaystackPaymentNotConfirmed:
+        return JsonResponse(
+            {
+                "error": (
+                    "Paystack has not confirmed this payment yet. Complete "
+                    "checkout, then verify again."
+                )
+            },
+            status=402,
+        )
+    except PaystackPaymentMismatch:
+        return JsonResponse(
+            {
+                "error": (
+                    "This payment does not match the listing and email. "
+                    "Please complete a new checkout."
+                )
+            },
+            status=400,
+        )
+    except PaystackGatewayUnavailable:
+        return JsonResponse(
+            {"error": "Paystack verification is temporarily unavailable."},
+            status=503,
+        )
+    return JsonResponse({"verified": True, "reference": reference})
+
+
+@require_POST
 def public_api_inspection_request(request, slug):
     payload = _json_payload(request)
     if payload is None:
@@ -471,17 +705,56 @@ def public_api_inspection_request(request, slug):
             },
             status=503,
         )
+    payment_reference = str(payload.get("payment_reference", "")).strip()
+    if not payment_reference:
+        return JsonResponse(
+            {"error": "Pay the inspection fee before submitting this request."},
+            status=402,
+        )
+    try:
+        _verified_inspection_payment(
+            payment_reference,
+            form.cleaned_data["email"],
+            listing,
+        )
+    except PaystackPaymentNotConfirmed:
+        return JsonResponse(
+            {"error": "Paystack has not confirmed this payment. Verify it and try again."},
+            status=402,
+        )
+    except PaystackPaymentMismatch:
+        return JsonResponse(
+            {"error": "This payment does not match the listing and email."},
+            status=400,
+        )
+    except PaystackGatewayUnavailable:
+        return JsonResponse(
+            {"error": "Paystack verification is temporarily unavailable."},
+            status=503,
+        )
     values = {
         key: form.cleaned_data[key]
         for key in ("guest_name", "email", "phone", "preferred_date", "message")
     }
     if values["preferred_date"]:
         values["preferred_date"] = values["preferred_date"].isoformat()
-    values.update({"listing_id": listing["id"], "status": "new", "staff_notes": ""})
+    values.update({
+        "listing_id": listing["id"],
+        "status": "new",
+        "staff_notes": "",
+        "payment_reference": payment_reference,
+        "payment_amount_kobo": INSPECTION_FEE_KOBO,
+        "payment_currency": "NGN",
+    })
     try:
         insert("rental_inspection_requests", values)
-    except APIError:
+    except APIError as error:
         logger.exception("Could not save public rental inspection request.")
+        if getattr(error, "code", None) == "23505":
+            return JsonResponse(
+                {"error": "This Paystack payment has already been used."},
+                status=409,
+            )
         return JsonResponse(
             {"error": "Your viewing request could not be sent right now. Please try again."},
             status=503,
@@ -852,6 +1125,12 @@ def staff_records(request):
         inspection["status_display"] = INSPECTION_STATUS_LABELS.get(
             inspection.get("status"), inspection.get("status", "")
         )
+        refund_status = inspection.get(
+            "refund_status", InspectionRequest.RefundStatus.NOT_REQUESTED
+        )
+        inspection["refund_status_display"] = REFUND_STATUS_LABELS.get(
+            refund_status, refund_status
+        )
     for item in property_requests:
         item["status_display"] = PROPERTY_REQUEST_STATUS_LABELS.get(
             item.get("status"), item.get("status", "")
@@ -868,6 +1147,7 @@ def staff_records(request):
             "traffic_totals": traffic_totals,
             "listing_statuses": RentalListing.PublicationStatus.choices,
             "inspection_statuses": tuple(INSPECTION_STATUS_LABELS.items()),
+            "refund_statuses": tuple(REFUND_STATUS_LABELS.items()),
             "owner_statuses": OwnerProfile.AccountStatus.choices,
             "property_request_statuses": tuple(
                 PROPERTY_REQUEST_STATUS_LABELS.items()
@@ -1263,6 +1543,7 @@ def _staff_listing_form(request, listing=None):
 def staff_update_record(request, record_type, record_id):
     status = request.POST.get("status", "")
     notes = request.POST.get("staff_notes", "").strip()
+    refund_status = request.POST.get("refund_status")
     tables = {
         "listing": ("rental_listings", dict(RentalListing.PublicationStatus.choices)),
         "inspection": ("rental_inspection_requests", INSPECTION_STATUS_LABELS),
@@ -1307,6 +1588,106 @@ def staff_update_record(request, record_type, record_id):
     values = {"status": status}
     if record_type in {"inspection", "property-request"}:
         values["staff_notes"] = notes
+    if record_type == "inspection" and refund_status is not None:
+        if refund_status not in REFUND_STATUS_LABELS:
+            raise Http404
+        try:
+            inspection = row_by_id("rental_inspection_requests", record_id)
+            if not inspection:
+                raise Http404
+            current_refund_status = inspection.get(
+                "refund_status", InspectionRequest.RefundStatus.NOT_REQUESTED
+            )
+            allowed_transitions = {
+                InspectionRequest.RefundStatus.NOT_REQUESTED: {
+                    InspectionRequest.RefundStatus.NOT_REQUESTED,
+                    InspectionRequest.RefundStatus.PENDING_REVIEW,
+                    InspectionRequest.RefundStatus.ELIGIBLE,
+                },
+                InspectionRequest.RefundStatus.PENDING_REVIEW: {
+                    InspectionRequest.RefundStatus.PENDING_REVIEW,
+                    InspectionRequest.RefundStatus.ELIGIBLE,
+                    InspectionRequest.RefundStatus.REJECTED,
+                },
+                InspectionRequest.RefundStatus.ELIGIBLE: {
+                    InspectionRequest.RefundStatus.ELIGIBLE,
+                    InspectionRequest.RefundStatus.REFUNDED,
+                    InspectionRequest.RefundStatus.REJECTED,
+                },
+            }
+            if refund_status not in allowed_transitions.get(
+                current_refund_status, set()
+            ):
+                messages.error(
+                    request,
+                    "This refund status cannot be changed from its current state.",
+                )
+                return redirect("staff_records")
+            refund_notes = request.POST.get("refund_notes", "").strip()
+            if refund_status != current_refund_status and not refund_notes:
+                messages.error(request, "Add a note explaining this refund decision.")
+                return redirect("staff_records")
+            if (
+                refund_status != current_refund_status
+                and refund_status
+                in {
+                    InspectionRequest.RefundStatus.ELIGIBLE,
+                    InspectionRequest.RefundStatus.REFUNDED,
+                }
+            ):
+                listing = row_by_id("rental_listings", inspection.get("listing_id"))
+                if (
+                    not listing
+                    or listing.get("status") != RentalListing.PublicationStatus.PUBLISHED
+                ):
+                    messages.error(
+                        request,
+                        (
+                            "A refund is only available when NaijaRooms confirms "
+                            "the property is unavailable while it remains listed."
+                        ),
+                    )
+                    return redirect("staff_records")
+                if (
+                    not inspection.get("payment_reference")
+                    or inspection.get("payment_amount_kobo") != INSPECTION_FEE_KOBO
+                    or inspection.get("payment_currency") != "NGN"
+                ):
+                    messages.error(
+                        request,
+                        "This request has no verified ₦5,000 payment to refund.",
+                    )
+                    return redirect("staff_records")
+            values["refund_status"] = refund_status
+            values["refund_notes"] = refund_notes
+            if (
+                refund_status == InspectionRequest.RefundStatus.REFUNDED
+                and refund_status != current_refund_status
+            ):
+                if current_refund_status != InspectionRequest.RefundStatus.ELIGIBLE:
+                    messages.error(
+                        request,
+                        "Confirm refund eligibility before recording a refund.",
+                    )
+                    return redirect("staff_records")
+                refund_reference = request.POST.get("refund_reference", "").strip()
+                if not refund_reference:
+                    messages.error(
+                        request,
+                        "Enter the Paystack refund reference after processing the refund.",
+                    )
+                    return redirect("staff_records")
+                values["refund_reference"] = refund_reference
+        except APIError:
+            logger.exception(
+                "Could not verify refund eligibility for inspection request %s.",
+                record_id,
+            )
+            messages.error(
+                request,
+                "Refund eligibility could not be verified. Please try again.",
+            )
+            return redirect("staff_records")
     try:
         if record_type == "owner":
             result = (

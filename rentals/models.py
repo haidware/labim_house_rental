@@ -144,6 +144,13 @@ class InspectionRequest(models.Model):
         COMPLETED = "completed", "Completed"
         CANCELLED = "cancelled", "Cancelled"
 
+    class RefundStatus(models.TextChoices):
+        NOT_REQUESTED = "not_requested", "Not requested"
+        PENDING_REVIEW = "pending_review", "Pending review"
+        ELIGIBLE = "eligible", "Eligible for refund"
+        REFUNDED = "refunded", "Refund processed"
+        REJECTED = "rejected", "Not eligible"
+
     listing = models.ForeignKey(
         RentalListing,
         on_delete=models.PROTECT,
@@ -154,6 +161,26 @@ class InspectionRequest(models.Model):
     phone = models.CharField(max_length=40)
     preferred_date = models.DateField(null=True, blank=True)
     message = models.TextField(blank=True)
+    payment_reference = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        unique=True,
+    )
+    payment_amount_kobo = models.PositiveIntegerField(null=True, blank=True)
+    payment_currency = models.CharField(max_length=3, blank=True, default="")
+    refund_status = models.CharField(
+        max_length=20,
+        choices=RefundStatus.choices,
+        default=RefundStatus.NOT_REQUESTED,
+    )
+    refund_reference = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        unique=True,
+    )
+    refund_notes = models.TextField(blank=True)
     status = models.CharField(
         max_length=12,
         choices=Status.choices,

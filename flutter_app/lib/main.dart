@@ -205,6 +205,26 @@ class InspectionRequestSubmission {
   final String whatsappNumber;
 }
 
+class InspectionPaymentAuthorization {
+  const InspectionPaymentAuthorization({
+    required this.reference,
+    required this.email,
+  });
+
+  final String reference;
+  final String email;
+}
+
+class InspectionPaymentCheckout {
+  const InspectionPaymentCheckout({
+    required this.reference,
+    required this.authorizationUrl,
+  });
+
+  final String reference;
+  final Uri authorizationUrl;
+}
+
 class PropertyRequestSubmission {
   const PropertyRequestSubmission({
     required this.message,
@@ -220,15 +240,18 @@ class RentalApi {
     http.Client? client,
     Future<bool> Function(Uri)? whatsappLauncher,
     Future<bool> Function()? whatsappWindowPreparer,
+    Future<bool> Function(Uri)? paystackLauncher,
     String? proxyPrefix,
   }) : _client = client ?? http.Client(),
        _whatsappLauncher = whatsappLauncher,
        _whatsappWindowPreparer = whatsappWindowPreparer,
+       _paystackLauncher = paystackLauncher,
        _proxyPrefix = proxyPrefix ?? _rentalProxyPrefix;
 
   final http.Client _client;
   final Future<bool> Function(Uri)? _whatsappLauncher;
   final Future<bool> Function()? _whatsappWindowPreparer;
+  final Future<bool> Function(Uri)? _paystackLauncher;
   whatsapp_window.WhatsAppWindow? _whatsappWindow;
   final String _proxyPrefix;
   String? _csrfToken;
@@ -354,8 +377,61 @@ class RentalApi {
     );
   }
 
+  Future<InspectionPaymentCheckout> initializeInspectionPayment({
+    required RentalListing listing,
+    required String email,
+  }) async {
+    final result = await _post(
+      '/api/public/listings/${Uri.encodeComponent(listing.slug)}/inspection-payments/initialize/',
+      {'email': email},
+    );
+    final authorizationUrl = Uri.tryParse(
+      result['authorization_url']?.toString() ?? '',
+    );
+    if (authorizationUrl == null ||
+        authorizationUrl.scheme != 'https' ||
+        authorizationUrl.host != 'checkout.paystack.com') {
+      throw const RentalApiException(
+        'Paystack returned an invalid checkout link. Please try again.',
+      );
+    }
+    final reference = result['reference']?.toString() ?? '';
+    if (!RegExp(r'^NRINS-[a-f0-9]{32}$').hasMatch(reference)) {
+      throw const RentalApiException(
+        'Paystack returned an invalid payment reference. Please try again.',
+      );
+    }
+    return InspectionPaymentCheckout(
+      reference: reference,
+      authorizationUrl: authorizationUrl,
+    );
+  }
+
+  Future<bool> launchPaystackCheckout(Uri uri) {
+    final launcher = _paystackLauncher;
+    if (launcher != null) return launcher(uri);
+    return launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> verifyInspectionPayment({
+    required RentalListing listing,
+    required String email,
+    required String reference,
+  }) async {
+    final result = await _post(
+      '/api/public/listings/${Uri.encodeComponent(listing.slug)}/inspection-payments/verify/',
+      {'email': email, 'reference': reference},
+    );
+    if (result['verified'] != true || result['reference'] != reference) {
+      throw const RentalApiException(
+        'Paystack has not confirmed this payment yet. Complete checkout, then verify again.',
+      );
+    }
+  }
+
   Future<InspectionRequestSubmission> requestInspection({
     required RentalListing listing,
+    required String paymentReference,
     required String guestName,
     required String email,
     required String phone,
@@ -365,6 +441,7 @@ class RentalApi {
     final result = await _post(
       '/api/public/listings/${Uri.encodeComponent(listing.slug)}/inspection-requests/',
       {
+        'payment_reference': paymentReference,
         'guest_name': guestName,
         'email': email,
         'phone': phone,
@@ -564,9 +641,15 @@ class _RentalHomePageState extends State<RentalHomePage> {
   }
 
   Future<void> _showInspectionRequest(RentalListing listing) async {
+    final payment = await showDialog<InspectionPaymentAuthorization>(
+      context: context,
+      builder: (_) => _InspectionPaymentDialog(api: _api, listing: listing),
+    );
+    if (payment == null || !mounted) return;
     final message = await showDialog<String>(
       context: context,
-      builder: (_) => _InspectionDialog(api: _api, listing: listing),
+      builder: (_) =>
+          _InspectionDialog(api: _api, listing: listing, payment: payment),
     );
     if (message != null && mounted) _showMessage(message);
   }
@@ -2280,11 +2363,224 @@ class _PropertyRequestDialogState extends State<_PropertyRequestDialog> {
   );
 }
 
-class _InspectionDialog extends StatefulWidget {
-  const _InspectionDialog({required this.api, required this.listing});
+class _InspectionPaymentDialog extends StatefulWidget {
+  const _InspectionPaymentDialog({required this.api, required this.listing});
 
   final RentalApi api;
   final RentalListing listing;
+
+  @override
+  State<_InspectionPaymentDialog> createState() =>
+      _InspectionPaymentDialogState();
+}
+
+class _InspectionPaymentDialogState extends State<_InspectionPaymentDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _email = TextEditingController();
+  InspectionPaymentCheckout? _checkout;
+  bool _submitting = false;
+  String? _error;
+  String? _message;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openCheckout() async {
+    final checkout = _checkout;
+    if (checkout == null) {
+      if (!_formKey.currentState!.validate()) return;
+      setState(() {
+        _submitting = true;
+        _error = null;
+        _message = null;
+      });
+      try {
+        final initialized = await widget.api.initializeInspectionPayment(
+          listing: widget.listing,
+          email: _email.text.trim(),
+        );
+        if (!mounted) return;
+        setState(() => _checkout = initialized);
+      } on RentalApiException catch (error) {
+        if (mounted) setState(() => _error = error.message);
+        return;
+      } catch (error, stackTrace) {
+        debugPrint(
+          'Starting Paystack inspection checkout failed: $error\n$stackTrace',
+        );
+        if (mounted) {
+          setState(
+            () =>
+                _error = 'Could not start Paystack checkout. Please try again.',
+          );
+        }
+        return;
+      } finally {
+        if (mounted) setState(() => _submitting = false);
+      }
+    }
+
+    final activeCheckout = _checkout;
+    if (activeCheckout == null || !mounted) return;
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      final opened = await widget.api.launchPaystackCheckout(
+        activeCheckout.authorizationUrl,
+      );
+      if (!mounted) return;
+      setState(() {
+        _message = opened
+            ? 'Complete payment in Paystack, then return here to verify it.'
+            : null;
+        _error = opened
+            ? null
+            : 'Could not open Paystack checkout. Tap Open Paystack to retry.';
+      });
+    } catch (error, stackTrace) {
+      debugPrint('Opening Paystack checkout failed: $error\n$stackTrace');
+      if (mounted) {
+        setState(
+          () => _error =
+              'Could not open Paystack checkout. Tap Open Paystack to retry.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Future<void> _verifyPayment() async {
+    final checkout = _checkout;
+    if (checkout == null) return;
+    setState(() {
+      _submitting = true;
+      _error = null;
+      _message = null;
+    });
+    try {
+      final email = _email.text.trim();
+      await widget.api.verifyInspectionPayment(
+        listing: widget.listing,
+        email: email,
+        reference: checkout.reference,
+      );
+      if (mounted) {
+        Navigator.pop(
+          context,
+          InspectionPaymentAuthorization(
+            reference: checkout.reference,
+            email: email,
+          ),
+        );
+      }
+    } on RentalApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (error, stackTrace) {
+      debugPrint(
+        'Verifying Paystack inspection payment failed: $error\n$stackTrace',
+      );
+      if (mounted) {
+        setState(
+          () => _error = 'Could not verify this payment. Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Pay inspection request fee'),
+    content: SizedBox(
+      width: 520,
+      child: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${widget.listing.title} · ${widget.listing.city}, ${widget.listing.state}',
+                style: const TextStyle(color: _muted),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Pay the ₦5,000 inspection request fee with Paystack. It is refundable only if NaijaRooms confirms the property is unavailable while it remains listed; otherwise, it is non-refundable. After payment is confirmed, you can fill in your viewing details and continue to WhatsApp.',
+                style: TextStyle(color: _muted),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _email,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(labelText: 'Email address'),
+                validator: (value) {
+                  final email = value?.trim() ?? '';
+                  if (email.isEmpty) return 'Enter your email address.';
+                  if (!email.contains('@')) {
+                    return 'Enter a valid email address.';
+                  }
+                  return null;
+                },
+              ),
+              if (_message != null) ...[
+                const SizedBox(height: 12),
+                Text(_message!, style: const TextStyle(color: _teal)),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(_error!, style: const TextStyle(color: Colors.red)),
+              ],
+            ],
+          ),
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _submitting ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      if (_checkout != null)
+        TextButton(
+          onPressed: _submitting ? null : _openCheckout,
+          child: const Text('Open Paystack'),
+        ),
+      FilledButton(
+        onPressed: _submitting
+            ? null
+            : _checkout == null
+            ? _openCheckout
+            : _verifyPayment,
+        child: Text(
+          _submitting
+              ? 'Please wait…'
+              : _checkout == null
+              ? 'Pay ₦5,000 with Paystack'
+              : 'I’ve paid — verify payment',
+        ),
+      ),
+    ],
+  );
+}
+
+class _InspectionDialog extends StatefulWidget {
+  const _InspectionDialog({
+    required this.api,
+    required this.listing,
+    required this.payment,
+  });
+
+  final RentalApi api;
+  final RentalListing listing;
+  final InspectionPaymentAuthorization payment;
 
   @override
   State<_InspectionDialog> createState() => _InspectionDialogState();
@@ -2293,7 +2589,7 @@ class _InspectionDialog extends StatefulWidget {
 class _InspectionDialogState extends State<_InspectionDialog> {
   final _formKey = GlobalKey<FormState>();
   final _name = TextEditingController();
-  final _email = TextEditingController();
+  late final _email = TextEditingController(text: widget.payment.email);
   final _phone = TextEditingController();
   final _date = TextEditingController();
   final _message = TextEditingController();
@@ -2363,6 +2659,7 @@ class _InspectionDialogState extends State<_InspectionDialog> {
       final canOpenWhatsApp = await widget.api.prepareWhatsAppWindow();
       final result = await widget.api.requestInspection(
         listing: widget.listing,
+        paymentReference: widget.payment.reference,
         guestName: _name.text.trim(),
         email: _email.text.trim(),
         phone: _phone.text.trim(),

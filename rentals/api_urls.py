@@ -38,6 +38,16 @@ urlpatterns = [
         api_views.public_api_inspection_request,
         name="public_api_inspection_request",
     ),
+    path(
+        "api/public/listings/<slug:slug>/inspection-payments/initialize/",
+        api_views.public_api_inspection_payment_initialize,
+        name="public_api_inspection_payment_initialize",
+    ),
+    path(
+        "api/public/listings/<slug:slug>/inspection-payments/verify/",
+        api_views.public_api_inspection_payment_verify,
+        name="public_api_inspection_payment_verify",
+    ),
     path("", api_views.home, name="home"),
     re_path(r"^land/?$", api_views.home, name="land_properties"),
     path(

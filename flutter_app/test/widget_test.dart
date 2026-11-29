@@ -573,7 +573,9 @@ void main() {
   ) async {
     final requests = <http.Request>[];
     final whatsappUris = <Uri>[];
+    final paystackUris = <Uri>[];
     final requestFlow = <String>[];
+    const paymentReference = 'NRINS-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -589,7 +591,32 @@ void main() {
               if (request.url.path == '/api/public/listings/') {
                 return _listingResponse();
               }
+              if (request.url.path.endsWith(
+                '/inspection-payments/initialize/',
+              )) {
+                requestFlow.add('initialize-payment');
+                return http.Response(
+                  jsonEncode({
+                    'authorization_url':
+                        'https://checkout.paystack.com/checkout-token',
+                    'reference': paymentReference,
+                    'amount_kobo': 5000000,
+                    'currency': 'NGN',
+                  }),
+                  201,
+                  headers: {'content-type': 'application/json'},
+                );
+              }
+              if (request.url.path.endsWith('/inspection-payments/verify/')) {
+                requestFlow.add('verify-payment');
+                return http.Response(
+                  jsonEncode({'verified': true, 'reference': paymentReference}),
+                  200,
+                  headers: {'content-type': 'application/json'},
+                );
+              }
               if (request.url.path.endsWith('/inspection-requests/')) {
+                requestFlow.add('save-inspection');
                 return http.Response(
                   jsonEncode({
                     'message':
@@ -611,6 +638,11 @@ void main() {
               whatsappUris.add(uri);
               return true;
             },
+            paystackLauncher: (uri) async {
+              requestFlow.add('open-paystack');
+              paystackUris.add(uri);
+              return true;
+            },
           ),
         ),
       ),
@@ -627,15 +659,34 @@ void main() {
     await tester.tap(find.text('Request Inspection'));
     await tester.pumpAndSettle();
     expect(
+      find.textContaining(
+        'refundable only if NaijaRooms confirms the property is unavailable while it remains listed',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Full name'), findsNothing);
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'guest@example.com',
+    );
+    await tester.tap(find.text('Pay ₦5,000 with Paystack'));
+    await tester.pumpAndSettle();
+    expect(paystackUris.single.host, 'checkout.paystack.com');
+    expect(find.text('Full name'), findsNothing);
+    expect(
+      requests.where(
+        (request) => request.url.path.endsWith('/inspection-requests/'),
+      ),
+      isEmpty,
+    );
+    await tester.tap(find.text('I’ve paid — verify payment'));
+    await tester.pumpAndSettle();
+    expect(
       find.textContaining('You must tap Send in WhatsApp'),
       findsOneWidget,
     );
 
     await tester.enterText(find.byType(TextFormField).at(0), 'Guest Example');
-    await tester.enterText(
-      find.byType(TextFormField).at(1),
-      'guest@example.com',
-    );
     await tester.enterText(find.byType(TextFormField).at(2), '+2348012345678');
     await tester.tap(find.byIcon(Icons.calendar_today_outlined));
     await tester.pumpAndSettle();
@@ -648,6 +699,15 @@ void main() {
     expect(submission.method, 'POST');
     expect(submission.headers['X-CSRFToken'], 'csrf-test-token');
     expect(jsonDecode(submission.body)['guest_name'], 'Guest Example');
+    expect(jsonDecode(submission.body)['payment_reference'], paymentReference);
+    expect(
+      requestFlow.indexOf('initialize-payment'),
+      lessThan(requestFlow.indexOf('verify-payment')),
+    );
+    expect(
+      requestFlow.indexOf('verify-payment'),
+      lessThan(requestFlow.indexOf('save-inspection')),
+    );
     expect(
       jsonDecode(submission.body)['preferred_date'],
       matches(RegExp(r'^\d{4}-\d{2}-\d{2}$')),
@@ -684,6 +744,85 @@ void main() {
       isNot(contains('https://')),
     );
     expect(find.textContaining('inspection request was saved'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('unverified inspection payment keeps the request form locked', (
+    tester,
+  ) async {
+    final requests = <http.Request>[];
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RentalHomePage(
+          landProperties: true,
+          api: RentalApi(
+            client: MockClient((request) async {
+              requests.add(request);
+              if (request.url.path == '/api/public/listings/') {
+                return _landListingResponse();
+              }
+              if (request.url.path.endsWith(
+                '/inspection-payments/initialize/',
+              )) {
+                return http.Response(
+                  jsonEncode({
+                    'authorization_url':
+                        'https://checkout.paystack.com/checkout-token',
+                    'reference': 'NRINS-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                  }),
+                  201,
+                  headers: {'content-type': 'application/json'},
+                );
+              }
+              if (request.url.path.endsWith('/inspection-payments/verify/')) {
+                return http.Response(
+                  jsonEncode({
+                    'error':
+                        'Paystack has not confirmed this payment yet. Complete checkout, then verify again.',
+                  }),
+                  402,
+                  headers: {'content-type': 'application/json'},
+                );
+              }
+              return http.Response('{}', 404);
+            }),
+            paystackLauncher: (_) async => true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Request Inspection'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Request Inspection'));
+    await tester.tap(find.text('Request Inspection'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'guest@example.com',
+    );
+    await tester.tap(find.text('Pay ₦5,000 with Paystack'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('I’ve paid — verify payment'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Paystack has not confirmed'), findsOneWidget);
+    expect(find.text('Full name'), findsNothing);
+    expect(
+      requests.where(
+        (request) => request.url.path.endsWith('/inspection-requests/'),
+      ),
+      isEmpty,
+    );
     expect(tester.takeException(), isNull);
   });
 }

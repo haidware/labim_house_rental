@@ -75,9 +75,10 @@
 
       <section>
         <h2>Viewing requests</h2>
+        <p>Refunds require staff confirmation that the property is unavailable while still published. Process approved refunds in Paystack, then record the Paystack refund reference here.</p>
         {% if inspections %}
           <table>
-            <thead><tr><th>Guest</th><th>Property</th><th>Contact</th><th>Status and notes</th></tr></thead>
+            <thead><tr><th>Guest</th><th>Property</th><th>Contact</th><th>Payment</th><th>Request and refund</th></tr></thead>
             <tbody>
               {% for item in inspections %}
                 <tr>
@@ -85,10 +86,25 @@
                   <td>{{ item.listing.title|default:"Listing unavailable" }}<br>{{ item.preferred_date|default:"Date not specified" }}</td>
                   <td>{{ item.phone }}</td>
                   <td>
+                    {% if item.payment_amount_kobo == 5000000 and item.payment_currency == "NGN" %}
+                      ₦5,000 paid<br>
+                      Reference: {{ item.payment_reference }}
+                    {% else %}
+                      No verified ₦5,000 payment
+                    {% endif %}
+                    <br>Refund: {{ item.refund_status_display|default:"Not requested" }}
+                    {% if item.refund_reference %}<br>Refund reference: {{ item.refund_reference }}{% endif %}
+                    {% if item.refund_notes %}<br>{{ item.refund_notes }}{% endif %}
+                  </td>
+                  <td>
                     <form class="record-form" method="post" action="{% url 'staff_update_record' 'inspection' item.id %}">
                       {% csrf_token %}
                       <select name="status">{% for value,label in inspection_statuses %}<option value="{{ value }}"{% if value == item.status %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
                       <textarea name="staff_notes" placeholder="Private staff notes">{{ item.staff_notes }}</textarea>
+                      <label>Refund decision</label>
+                      <select name="refund_status">{% for value,label in refund_statuses %}<option value="{{ value }}"{% if value == item.refund_status|default:"not_requested" %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+                      <textarea name="refund_notes" placeholder="Required: unavailability confirmation or refund decision">{{ item.refund_notes }}</textarea>
+                      <input name="refund_reference" value="{{ item.refund_reference|default:'' }}" placeholder="Paystack refund reference after processing">
                       <button type="submit">Save</button>
                     </form>
                   </td>
