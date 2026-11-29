@@ -38,6 +38,7 @@ from .models import OwnerProfile, RentalListing
 from .supabase_api import (
     admin_client,
     auth_client,
+    delete_row,
     insert,
     listing_by_slug,
     owner_listings,
@@ -780,6 +781,40 @@ def staff_listing_edit(request, pk):
     if not listing:
         raise Http404
     return _staff_listing_form(request, listing)
+
+
+@require_POST
+@_staff_required
+def staff_listing_delete(request, pk):
+    try:
+        listing = row_by_id("rental_listings", pk)
+        if not listing:
+            raise Http404
+        inspections = rows(
+            "rental_inspection_requests",
+            limit=1,
+            listing_id=pk,
+        )
+        if inspections:
+            messages.error(
+                request,
+                (
+                    "This listing has viewing requests and cannot be deleted. "
+                    "Archive it from the edit page to remove it from public listings "
+                    "while keeping its history."
+                ),
+            )
+            return redirect("staff_records")
+        deleted_listing = delete_row("rental_listings", pk)
+    except APIError:
+        logger.exception("Could not delete rental listing %s.", pk)
+        messages.error(request, "The listing could not be deleted. Please try again.")
+        return redirect("staff_records")
+
+    if not deleted_listing:
+        raise Http404
+    messages.success(request, "The listing was deleted.")
+    return redirect("staff_records")
 
 
 @never_cache

@@ -68,6 +68,19 @@ def update(table, row_id, values):
     return result[0] if result else None
 
 
+def delete_row(table, row_id):
+    result = (
+        admin_client()
+        .table(table)
+        .delete()
+        .eq("id", row_id)
+        .select("id")
+        .execute()
+        .data
+    )
+    return result[0] if result else None
+
+
 def owner_profile(owner_id):
     result = rows("rental_api_owner_profiles", user_id=owner_id, limit=1)
     return result[0] if result else None

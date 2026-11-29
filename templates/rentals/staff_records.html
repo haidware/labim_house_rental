@@ -17,6 +17,14 @@
       button { border: 0; border-radius: 6px; background: #17607a; color: white; font-weight: 650; cursor: pointer; }
       a { color: #17607a; }
       .record-form { display: grid; gap: 7px; min-width: 150px; }
+      .listing-actions { display: flex; align-items: center; gap: 8px; }
+      .listing-actions a, .listing-actions button {
+        padding: 8px; border: 0; border-radius: 6px; color: white;
+        font: inherit; font-weight: 650; text-decoration: none; cursor: pointer;
+      }
+      .listing-actions a { background: #17607a; }
+      .listing-actions button { background: #9a2f25; }
+      .listing-actions form { margin: 0; }
       .message { padding: 10px 13px; border-radius: 8px; background: white; }
       @media (max-width: 600px) { header { padding: 16px; } main { margin-top: 20px; } }
     </style>
@@ -115,7 +123,9 @@
         <p><a href="{% url 'staff_listing_create' %}">Create a listing after property verification</a></p>
         {% if listings %}
           <table>
-            <thead><tr><th>Listing</th><th>Type</th><th>Location</th><th>Price</th><th>Publication status</th></tr></thead>
+            <thead>
+              <tr><th>Listing</th><th>Type</th><th>Location</th><th>Price</th><th>Publication status</th><th>Actions</th></tr>
+            </thead>
             <tbody>
               {% for item in listings %}
                 <tr>
@@ -127,6 +137,17 @@
                       {% csrf_token %}
                       <select name="status">{% for value,label in listing_statuses %}<option value="{{ value }}"{% if value == item.status %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
                       <button type="submit">Save</button>
+                    </form>
+                  </td>
+                  <td class="listing-actions">
+                    <a href="{% url 'staff_listing_edit' item.id %}">Edit</a>
+                    <form
+                      method="post"
+                      action="{% url 'staff_listing_delete' item.id %}"
+                      onsubmit="return confirm('Permanently delete this listing? This cannot be undone.')"
+                    >
+                      {% csrf_token %}
+                      <button type="submit">Delete</button>
                     </form>
                   </td>
                 </tr>

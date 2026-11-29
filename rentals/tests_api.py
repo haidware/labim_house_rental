@@ -547,6 +547,136 @@ class SupabaseApiWorkflowTests(TestCase):
             "/accounts/login/?next=/rental.admin",
         )
 
+    def test_staff_records_exposes_edit_and_delete_for_home_and_land_listings(
+        self,
+    ):
+        self.client.post(
+            reverse("accounts:login"),
+            {
+                "username": "rooms-staff",
+                "password": "test-only-password-123",
+            },
+        )
+        records = {
+            "rental_listings": [
+                {
+                    "id": 17,
+                    "title": "Family home",
+                    "category": "home",
+                    "transaction_type": "rent",
+                    "city": "Lagos",
+                    "state": "Lagos",
+                    "annual_rent": 2_400_000,
+                    "status": "published",
+                },
+                {
+                    "id": 18,
+                    "title": "Lekki land",
+                    "category": "land",
+                    "transaction_type": "sale",
+                    "city": "Lagos",
+                    "state": "Lagos",
+                    "sale_price": 9_000_000,
+                    "status": "draft",
+                },
+            ],
+            "rental_property_listing_requests": [],
+            "rental_inspection_requests": [],
+            "rental_api_owner_profiles": [],
+        }
+
+        with patch(
+            "rentals.api_views.rows",
+            side_effect=lambda table, **_kwargs: records[table],
+        ):
+            response = self.client.get(reverse("staff_records"))
+
+        self.assertEqual(response.status_code, 200)
+        for listing_id in (17, 18):
+            with self.subTest(listing_id=listing_id):
+                self.assertContains(
+                    response,
+                    reverse("staff_listing_edit", args=(listing_id,)),
+                )
+                self.assertContains(
+                    response,
+                    reverse("staff_listing_delete", args=(listing_id,)),
+                )
+
+    @patch(
+        "rentals.api_views.delete_row",
+        return_value={"id": 17},
+    )
+    @patch(
+        "rentals.api_views.rows",
+        return_value=[],
+    )
+    @patch(
+        "rentals.api_views.row_by_id",
+        return_value={"id": 17, "title": "Family home"},
+    )
+    def test_staff_can_delete_listing_without_viewing_requests(
+        self,
+        row_by_id,
+        rows,
+        delete_listing,
+    ):
+        self.client.post(
+            reverse("accounts:login"),
+            {
+                "username": "rooms-staff",
+                "password": "test-only-password-123",
+            },
+        )
+
+        response = self.client.post(
+            reverse("staff_listing_delete", args=(17,)),
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], reverse("staff_records"))
+        row_by_id.assert_called_once_with("rental_listings", 17)
+        rows.assert_called_once_with(
+            "rental_inspection_requests",
+            limit=1,
+            listing_id=17,
+        )
+        delete_listing.assert_called_once_with("rental_listings", 17)
+
+    @patch("rentals.api_views.delete_row")
+    @patch(
+        "rentals.api_views.rows",
+        side_effect=lambda table, **_kwargs: (
+            [{"id": 41}] if table == "rental_inspection_requests" else []
+        ),
+    )
+    @patch(
+        "rentals.api_views.row_by_id",
+        return_value={"id": 17, "title": "Family home"},
+    )
+    def test_staff_cannot_delete_listing_with_viewing_requests(
+        self,
+        row_by_id,
+        rows,
+        delete_listing,
+    ):
+        self.client.post(
+            reverse("accounts:login"),
+            {
+                "username": "rooms-staff",
+                "password": "test-only-password-123",
+            },
+        )
+
+        response = self.client.post(
+            reverse("staff_listing_delete", args=(17,)),
+            follow=True,
+        )
+
+        self.assertContains(response, "cannot be deleted")
+        self.assertContains(response, "Archive it from the edit page")
+        delete_listing.assert_not_called()
+
     @patch(
         "rentals.api_views.update",
         return_value={"id": 17, "status": "published"},

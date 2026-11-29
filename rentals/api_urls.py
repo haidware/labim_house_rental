@@ -73,6 +73,11 @@ urlpatterns = [
         name="staff_listing_edit",
     ),
     path(
+        "staff/listings/<int:pk>/delete/",
+        api_views.staff_listing_delete,
+        name="staff_listing_delete",
+    ),
+    path(
         "staff/listings/<int:pk>/video-upload/",
         api_views.staff_listing_video_upload,
         name="staff_listing_video_upload",
