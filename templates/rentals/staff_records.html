@@ -25,6 +25,11 @@
       .listing-actions a { background: #17607a; }
       .listing-actions button { background: #9a2f25; }
       .listing-actions form { margin: 0; }
+      .traffic-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin: 16px 0; }
+      .traffic-card { padding: 16px; border: 1px solid #dce5eb; border-radius: 10px; background: #f8fafb; }
+      .traffic-card h3 { margin: 0 0 10px; }
+      .traffic-card p, .traffic-cell p { margin: 5px 0; }
+      .traffic-cell { min-width: 190px; }
       .message { padding: 10px 13px; border-radius: 8px; background: white; }
       @media (max-width: 600px) { header { padding: 16px; } main { margin-top: 20px; } }
     </style>
@@ -119,12 +124,36 @@
       </section>
 
       <section>
+        <h2>Listing traffic</h2>
+        {% if traffic_available %}
+          <p>Views count each listing-detail opening. Unique visitors are deduplicated by an anonymous first-party browser cookie. Tracking starts after setup; earlier visits are not available.</p>
+          <div class="traffic-summary">
+            <article class="traffic-card">
+              <h3>Homes</h3>
+              <p>All time: {{ traffic_totals.home.views_all_time }} views / {{ traffic_totals.home.visitors_all_time }} unique visitors</p>
+              <p>Today: {{ traffic_totals.home.views_today }} / {{ traffic_totals.home.visitors_today }}</p>
+              <p>Last 7 days: {{ traffic_totals.home.views_seven_days }} / {{ traffic_totals.home.visitors_seven_days }}</p>
+              <p>Last 30 days: {{ traffic_totals.home.views_thirty_days }} / {{ traffic_totals.home.visitors_thirty_days }}</p>
+            </article>
+            <article class="traffic-card">
+              <h3>Land and properties</h3>
+              <p>All time: {{ traffic_totals.land.views_all_time }} views / {{ traffic_totals.land.visitors_all_time }} unique visitors</p>
+              <p>Today: {{ traffic_totals.land.views_today }} / {{ traffic_totals.land.visitors_today }}</p>
+              <p>Last 7 days: {{ traffic_totals.land.views_seven_days }} / {{ traffic_totals.land.visitors_seven_days }}</p>
+              <p>Last 30 days: {{ traffic_totals.land.views_thirty_days }} / {{ traffic_totals.land.visitors_thirty_days }}</p>
+            </article>
+          </div>
+          <p>In the listing table, each period shows views / unique visitors.</p>
+        {% else %}
+          <p>Traffic data is unavailable until the rental analytics migration is applied.</p>
+        {% endif %}
+
         <h2>Listings</h2>
         <p><a href="{% url 'staff_listing_create' %}">Create a listing after property verification</a></p>
         {% if listings %}
           <table>
             <thead>
-              <tr><th>Listing</th><th>Type</th><th>Location</th><th>Price</th><th>Publication status</th><th>Actions</th></tr>
+              <tr><th>Listing</th><th>Type</th><th>Location</th><th>Price</th><th>Publication status</th><th>Traffic</th><th>Actions</th></tr>
             </thead>
             <tbody>
               {% for item in listings %}
@@ -138,6 +167,15 @@
                       <select name="status">{% for value,label in listing_statuses %}<option value="{{ value }}"{% if value == item.status %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
                       <button type="submit">Save</button>
                     </form>
+                  </td>
+                  <td class="traffic-cell">
+                    {% if traffic_available %}
+                      {% for period in item.traffic_periods %}
+                        <p><strong>{{ period.label }}:</strong> {{ period.views }} / {{ period.visitors }}</p>
+                      {% endfor %}
+                    {% else %}
+                      Unavailable
+                    {% endif %}
                   </td>
                   <td class="listing-actions">
                     <a href="{% url 'staff_listing_edit' item.id %}">Edit</a>

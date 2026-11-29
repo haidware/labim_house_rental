@@ -81,6 +81,28 @@ def delete_row(table, row_id):
     return result[0] if result else None
 
 
+def record_listing_view(listing_id, visitor_hash):
+    admin_client().rpc(
+        "record_rental_listing_view",
+        {
+            "p_listing_id": listing_id,
+            "p_visitor_hash": visitor_hash,
+        },
+    ).execute()
+
+
+def listing_traffic(*, today_start, seven_day_start, thirty_day_start):
+    result = admin_client().rpc(
+        "get_rental_listing_traffic",
+        {
+            "p_today_start": today_start,
+            "p_seven_day_start": seven_day_start,
+            "p_thirty_day_start": thirty_day_start,
+        },
+    ).execute()
+    return result.data or []
+
+
 def owner_profile(owner_id):
     result = rows("rental_api_owner_profiles", user_id=owner_id, limit=1)
     return result[0] if result else None

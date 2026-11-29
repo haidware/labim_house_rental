@@ -1,10 +1,12 @@
-import logging
+import hashlib
 import json
+import logging
 import math
 import mimetypes
 import os
 import re
 import secrets
+from datetime import timedelta
 from functools import wraps
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -41,9 +43,11 @@ from .supabase_api import (
     delete_row,
     insert,
     listing_by_slug,
+    listing_traffic,
     owner_listings,
     owner_profile,
     public_listings,
+    record_listing_view,
     row_by_id,
     rows,
     update,
@@ -325,6 +329,45 @@ def _form_errors(form):
         field: [str(error) for error in errors]
         for field, errors in form.errors.items()
     }
+
+
+@require_POST
+def public_api_listing_view(request, slug):
+    try:
+        listing = listing_by_slug(slug, published_only=True)
+        if not listing:
+            return JsonResponse(
+                {"error": "This listing is not available."},
+                status=404,
+            )
+        if request.session.get("rental_staff_authenticated"):
+            return JsonResponse({"recorded": False, "reason": "staff"})
+
+        visitor_id = request.COOKIES.get("naijarooms_visitor", "")
+        set_visitor_cookie = not re.fullmatch(r"[a-f0-9]{64}", visitor_id)
+        if set_visitor_cookie:
+            visitor_id = secrets.token_hex(32)
+        visitor_hash = hashlib.sha256(visitor_id.encode("ascii")).hexdigest()
+        record_listing_view(listing["id"], visitor_hash)
+    except (APIError, HTTPError):
+        logger.exception("Could not record a view for rental listing %s.", slug)
+        return JsonResponse(
+            {"error": "The listing view could not be recorded."},
+            status=503,
+        )
+
+    response = JsonResponse({"recorded": True})
+    if set_visitor_cookie:
+        response.set_cookie(
+            "naijarooms_visitor",
+            visitor_id,
+            max_age=60 * 60 * 24 * 365,
+            path="/",
+            secure=not settings.DEBUG,
+            httponly=True,
+            samesite="Lax",
+        )
+    return response
 
 
 @require_POST
@@ -731,12 +774,75 @@ def staff_records(request):
     property_requests = rows("rental_property_listing_requests")
     inspections = rows("rental_inspection_requests")
     owners = rows("rental_api_owner_profiles")
+    now_utc = timezone.now()
+    now = timezone.localtime(now_utc)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        traffic = listing_traffic(
+            today_start=today_start.isoformat(),
+            seven_day_start=(now_utc - timedelta(days=7)).isoformat(),
+            thirty_day_start=(now_utc - timedelta(days=30)).isoformat(),
+        )
+    except (APIError, HTTPError):
+        logger.exception("Could not load rental listing traffic.")
+        traffic = None
+        messages.error(
+            request,
+            (
+                "Traffic analytics are unavailable. Apply the latest rental "
+                "Supabase migration to enable them."
+            ),
+        )
+    traffic_by_listing = {
+        str(item["listing_id"]): item
+        for item in (traffic or [])
+    }
+    traffic_totals = {
+        category: {
+            "views_all_time": 0,
+            "visitors_all_time": 0,
+            "views_today": 0,
+            "visitors_today": 0,
+            "views_seven_days": 0,
+            "visitors_seven_days": 0,
+            "views_thirty_days": 0,
+            "visitors_thirty_days": 0,
+        }
+        for category in (RentalListing.Category.HOME, RentalListing.Category.LAND)
+    }
     listings_by_id = {item["id"]: item for item in listings}
     for listing in listings:
         listing["pk"] = listing["id"]
         listing["status_display"] = LISTING_STATUS_LABELS.get(
             listing.get("status"), listing.get("status", "")
         )
+        listing_traffic_data = traffic_by_listing.get(str(listing["id"]), {})
+        listing["traffic_periods"] = [
+            {
+                "label": "All time",
+                "views": listing_traffic_data.get("views_all_time", 0),
+                "visitors": listing_traffic_data.get("visitors_all_time", 0),
+            },
+            {
+                "label": "Today",
+                "views": listing_traffic_data.get("views_today", 0),
+                "visitors": listing_traffic_data.get("visitors_today", 0),
+            },
+            {
+                "label": "Last 7 days",
+                "views": listing_traffic_data.get("views_seven_days", 0),
+                "visitors": listing_traffic_data.get("visitors_seven_days", 0),
+            },
+            {
+                "label": "Last 30 days",
+                "views": listing_traffic_data.get("views_thirty_days", 0),
+                "visitors": listing_traffic_data.get("visitors_thirty_days", 0),
+            },
+        ]
+        category_totals = traffic_totals.get(listing.get("category"))
+        if category_totals is not None:
+            for key in category_totals:
+                category_totals[key] += listing_traffic_data.get(key, 0)
     for profile in owners:
         profile["status_display"] = OWNER_STATUS_LABELS.get(
             profile.get("status"), profile.get("status", "")
@@ -758,6 +864,8 @@ def staff_records(request):
             "property_requests": property_requests,
             "inspections": inspections,
             "owners": owners,
+            "traffic_available": traffic is not None,
+            "traffic_totals": traffic_totals,
             "listing_statuses": RentalListing.PublicationStatus.choices,
             "inspection_statuses": tuple(INSPECTION_STATUS_LABELS.items()),
             "owner_statuses": OwnerProfile.AccountStatus.choices,

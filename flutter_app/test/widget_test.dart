@@ -386,6 +386,7 @@ void main() {
   testWidgets('shared home link opens its listing and copies its URL', (
     tester,
   ) async {
+    final requests = <http.Request>[];
     String? copiedText;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -404,7 +405,19 @@ void main() {
       MaterialApp(
         home: RentalHomePage(
           initialListingSlug: 'verified-family-home',
-          api: RentalApi(client: _mockClient()),
+          api: RentalApi(
+            client: MockClient((request) async {
+              requests.add(request);
+              if (request.url.path == '/api/public/listings/') {
+                return _listingResponse();
+              }
+              if (request.url.path ==
+                  '/api/public/listings/verified-family-home/views/') {
+                return http.Response('{}', 200);
+              }
+              return http.Response('{}', 404);
+            }),
+          ),
         ),
       ),
     );
@@ -418,6 +431,46 @@ void main() {
 
     expect(Uri.parse(copiedText!).path, '/homes/verified-family-home/');
     expect(find.text('Share link copied to clipboard.'), findsOneWidget);
+    final viewRequests = requests
+        .where((request) => request.url.path.endsWith('/views/'))
+        .toList();
+    expect(viewRequests, hasLength(1));
+    expect(viewRequests.single.method, 'POST');
+    expect(viewRequests.single.headers['X-CSRFToken'], 'csrf-test-token');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shared land link records a property view', (tester) async {
+    final requests = <http.Request>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RentalHomePage(
+          landProperties: true,
+          initialListingSlug: 'lekki-land',
+          api: RentalApi(
+            client: MockClient((request) async {
+              requests.add(request);
+              if (request.url.path == '/api/public/listings/') {
+                return _landListingResponse();
+              }
+              if (request.url.path ==
+                  '/api/public/listings/lekki-land/views/') {
+                return http.Response('{}', 200);
+              }
+              return http.Response('{}', 404);
+            }),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Lekki plot'), findsOneWidget);
+    expect(
+      requests.where((request) => request.url.path.endsWith('/views/')),
+      hasLength(1),
+    );
     expect(tester.takeException(), isNull);
   });
 

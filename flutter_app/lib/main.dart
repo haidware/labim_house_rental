@@ -379,8 +379,16 @@ class RentalApi {
       );
     }
     return InspectionRequestSubmission(
-      message: result['message']?.toString() ?? 'Your viewing request was saved.',
+      message:
+          result['message']?.toString() ?? 'Your viewing request was saved.',
       whatsappNumber: whatsappNumber,
+    );
+  }
+
+  Future<void> recordListingView(String slug) async {
+    await _post(
+      '/api/public/listings/${Uri.encodeComponent(slug)}/views/',
+      const {},
     );
   }
 
@@ -510,13 +518,17 @@ class _RentalHomePageState extends State<RentalHomePage> {
         final matchingListings = result.listings.where(
           (listing) => listing.slug == widget.initialListingSlug,
         );
+        final sharedListing = matchingListings.isEmpty
+            ? null
+            : matchingListings.first;
         setState(() {
           _listings = result.listings;
           _cities = result.cities;
-          _sharedListing = matchingListings.isEmpty
-              ? null
-              : matchingListings.first;
+          _sharedListing = sharedListing;
         });
+        if (sharedListing != null) {
+          unawaited(_recordListingView(sharedListing.slug));
+        }
       }
     } on RentalApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -529,6 +541,14 @@ class _RentalHomePageState extends State<RentalHomePage> {
       }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _recordListingView(String slug) async {
+    try {
+      await _api.recordListingView(slug);
+    } catch (error) {
+      debugPrint('Could not record rental listing view for $slug: $error');
     }
   }
 
@@ -1578,6 +1598,11 @@ class _ListingDetails extends StatelessWidget {
             onPressed: onRequestViewing,
             child: const Text('Request Inspection'),
           ),
+          const SizedBox(height: 10),
+          const Text(
+            'NaijaRooms uses an anonymous browser cookie to count unique listing visits.',
+            style: TextStyle(color: _muted, fontSize: 11),
+          ),
         ],
       ),
     ),
@@ -1789,10 +1814,7 @@ class _ListingMediaGalleryState extends State<_ListingMediaGallery> {
                 borderRadius: BorderRadius.circular(14),
               ),
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 9,
-                  vertical: 4,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                 child: Text(
                   '${_currentPage + 1}/$_itemCount',
                   style: const TextStyle(
@@ -1870,9 +1892,8 @@ class _ListingMediaGalleryState extends State<_ListingMediaGallery> {
               valueListenable: controller,
               builder: (context, value, _) => IconButton.filledTonal(
                 tooltip: value.isPlaying ? 'Pause video' : 'Play video',
-                onPressed: () => value.isPlaying
-                    ? controller.pause()
-                    : controller.play(),
+                onPressed: () =>
+                    value.isPlaying ? controller.pause() : controller.play(),
                 icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
               ),
             ),
@@ -2078,7 +2099,8 @@ class _PropertyRequestDialogState extends State<_PropertyRequestDialog> {
         _savedWhatsAppUrl = result.whatsappUrl;
         _savedMessage = result.message;
       }
-      final opened = canOpenWhatsApp &&
+      final opened =
+          canOpenWhatsApp &&
           await widget.api.launchWhatsApp(_savedWhatsAppUrl!);
       if (opened && mounted) {
         Navigator.pop(context, _savedMessage);

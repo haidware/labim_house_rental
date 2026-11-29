@@ -79,13 +79,15 @@ rendered into HTML or sent to browser JavaScript.
 1. In the rental project's SQL Editor, run
    `supabase/migrations/0002_rest_api_backend.sql`, then
    `supabase/migrations/0003_listing_videos.sql`, then
-   `supabase/migrations/0004_listing_landlord_whatsapp.sql`. These migrations
+   `supabase/migrations/0004_listing_landlord_whatsapp.sql`, then
+   `supabase/migrations/0005_listing_traffic.sql`. These migrations
    create the API-backed listing and photo schema, configure public image and
    video storage, restrict public data access with RLS, create owner profiles
    when Supabase Auth receives an owner sign-up, and add a private WhatsApp
-   contact to each listing. The final migration limits public listing column
-   access so the landlord contact cannot be fetched through Supabase's public
-   API.
+   contact to each listing. Migration 0004 limits public listing column access
+   so the landlord contact cannot be fetched through Supabase's public API.
+   Migration 0005 creates a private listing-view log and service-role-only
+   functions for recording and aggregating listing traffic.
 2. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY` (or `SUPABASE_PUBLISHABLE_KEY`),
    and `SUPABASE_SERVICE_ROLE_KEY` (or `SUPABASE_SECRET_KEY`) in the server's
    private environment variables. The publishable/anon key supports owner
@@ -108,7 +110,12 @@ rendered into HTML or sent to browser JavaScript.
 5. Owners request an account through the existing form, confirm their account
    according to the Supabase Auth project's email-confirmation settings, and
    wait for staff approval before signing in. Staff can approve owners and
-   manage listings and requests in the portal.
+   manage listings and requests in the portal. The staff portal shows listing
+   views and anonymous unique visitors for all time, today, the last 7 days,
+   and the last 30 days. Unique visitor counts use an anonymous first-party
+   browser cookie and may count one person separately across browsers or
+   devices. Traffic tracking begins after the migration is applied; earlier
+   visits cannot be backfilled.
 
 Apply the SQL migration before configuring the API variables. In REST mode,
 the SQLite database is not the source of rental data. It is retained for local

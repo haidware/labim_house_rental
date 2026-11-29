@@ -196,6 +196,99 @@ class SupabaseApiWorkflowTests(TestCase):
         self.assertEqual(listing["sale_price"], 9_000_000)
         public_listings.assert_called_once_with(category="land", transaction_type=None)
 
+    @patch("rentals.api_views.record_listing_view")
+    @patch(
+        "rentals.api_views.listing_by_slug",
+        return_value={"id": 17, "status": "published"},
+    )
+    def test_public_listing_view_records_anonymous_unique_visitor(
+        self,
+        listing_by_slug,
+        record_view,
+    ):
+        response = self.client.post(
+            reverse("public_api_listing_view", args=("verified-family-home",)),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"recorded": True})
+        listing_by_slug.assert_called_once_with(
+            "verified-family-home",
+            published_only=True,
+        )
+        listing_id, visitor_hash = record_view.call_args.args
+        self.assertEqual(listing_id, 17)
+        self.assertRegex(visitor_hash, r"^[a-f0-9]{64}$")
+        visitor_cookie = response.cookies["naijarooms_visitor"]
+        self.assertEqual(len(visitor_cookie.value), 64)
+        self.assertTrue(visitor_cookie["httponly"])
+        self.assertEqual(visitor_cookie["samesite"], "Lax")
+
+    @patch("rentals.api_views.record_listing_view")
+    @patch(
+        "rentals.api_views.listing_by_slug",
+        return_value={"id": 17, "status": "published"},
+    )
+    def test_public_listing_view_reuses_browser_identity(
+        self,
+        _listing_by_slug,
+        record_view,
+    ):
+        browser_id = "a" * 64
+        self.client.cookies["naijarooms_visitor"] = browser_id
+
+        for _ in range(2):
+            response = self.client.post(
+                reverse("public_api_listing_view", args=("verified-family-home",)),
+            )
+            self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(record_view.call_count, 2)
+        self.assertEqual(
+            record_view.call_args_list[0].args[1],
+            record_view.call_args_list[1].args[1],
+        )
+
+    @patch("rentals.api_views.record_listing_view")
+    @patch("rentals.api_views.listing_by_slug", return_value=None)
+    def test_public_listing_view_does_not_record_unpublished_listing(
+        self,
+        listing_by_slug,
+        record_view,
+    ):
+        response = self.client.post(
+            reverse("public_api_listing_view", args=("unpublished-home",)),
+        )
+
+        self.assertEqual(response.status_code, 404)
+        record_view.assert_not_called()
+
+    @patch("rentals.api_views.record_listing_view")
+    @patch(
+        "rentals.api_views.listing_by_slug",
+        return_value={"id": 17, "status": "published"},
+    )
+    def test_public_listing_view_does_not_count_staff_visits(
+        self,
+        _listing_by_slug,
+        record_view,
+    ):
+        self.client.post(
+            reverse("accounts:login"),
+            {
+                "username": "rooms-staff",
+                "password": "test-only-password-123",
+            },
+        )
+
+        response = self.client.post(
+            reverse("public_api_listing_view", args=("verified-family-home",)),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"recorded": False, "reason": "staff"})
+        record_view.assert_not_called()
+
     def test_land_path_serves_flutter_entrypoint(self):
         with tempfile.TemporaryDirectory() as temp_directory:
             build_directory = Path(temp_directory)
@@ -585,9 +678,38 @@ class SupabaseApiWorkflowTests(TestCase):
             "rental_api_owner_profiles": [],
         }
 
-        with patch(
-            "rentals.api_views.rows",
-            side_effect=lambda table, **_kwargs: records[table],
+        with (
+            patch(
+                "rentals.api_views.rows",
+                side_effect=lambda table, **_kwargs: records[table],
+            ),
+            patch(
+                "rentals.api_views.listing_traffic",
+                return_value=[
+                    {
+                        "listing_id": 17,
+                        "views_all_time": 12,
+                        "visitors_all_time": 8,
+                        "views_today": 3,
+                        "visitors_today": 2,
+                        "views_seven_days": 6,
+                        "visitors_seven_days": 4,
+                        "views_thirty_days": 10,
+                        "visitors_thirty_days": 6,
+                    },
+                    {
+                        "listing_id": 18,
+                        "views_all_time": 5,
+                        "visitors_all_time": 4,
+                        "views_today": 1,
+                        "visitors_today": 1,
+                        "views_seven_days": 4,
+                        "visitors_seven_days": 3,
+                        "views_thirty_days": 5,
+                        "visitors_thirty_days": 4,
+                    },
+                ],
+            ),
         ):
             response = self.client.get(reverse("staff_records"))
 
@@ -602,6 +724,8 @@ class SupabaseApiWorkflowTests(TestCase):
                     response,
                     reverse("staff_listing_delete", args=(listing_id,)),
                 )
+        self.assertContains(response, "All time: 12 views / 8 unique visitors")
+        self.assertContains(response, "All time: 5 views / 4 unique visitors")
 
     @patch(
         "rentals.api_views.delete_row",
@@ -668,10 +792,11 @@ class SupabaseApiWorkflowTests(TestCase):
             },
         )
 
-        response = self.client.post(
-            reverse("staff_listing_delete", args=(17,)),
-            follow=True,
-        )
+        with patch("rentals.api_views.listing_traffic", return_value=[]):
+            response = self.client.post(
+                reverse("staff_listing_delete", args=(17,)),
+                follow=True,
+            )
 
         self.assertContains(response, "cannot be deleted")
         self.assertContains(response, "Archive it from the edit page")
