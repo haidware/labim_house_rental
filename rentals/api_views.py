@@ -46,6 +46,7 @@ from .supabase_api import (
     listing_by_slug,
     listing_traffic,
     owner_listings,
+    owner_names_for_listings,
     owner_profile,
     public_listings,
     record_listing_view,
@@ -326,8 +327,11 @@ def public_api_listings(request):
                 else None
             ),
         )
-    except APIError:
-        logger.exception("Could not load public rental listings.")
+        owner_names = owner_names_for_listings(
+            listing.get("owner_auth_id") for listing in listings
+        )
+    except (APIError, HTTPError):
+        logger.exception("Could not load public rental listings and owner names.")
         return JsonResponse(
             {"error": "Listings are temporarily unavailable. Please try again."},
             status=503,
@@ -394,6 +398,10 @@ def public_api_listings(request):
                 "id": listing.get("id"),
                 "slug": listing.get("slug", ""),
                 "title": listing.get("title", ""),
+                "owner_name": owner_names.get(
+                    str(listing.get("owner_auth_id") or ""),
+                    listing.get("landlord_name") or listing.get("owner_name") or "",
+                ),
                 "description": listing.get("description", ""),
                 "address": listing.get("address", ""),
                 "city": listing.get("city", ""),

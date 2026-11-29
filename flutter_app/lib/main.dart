@@ -113,6 +113,7 @@ class RentalListing {
   const RentalListing({
     required this.slug,
     required this.title,
+    required this.ownerName,
     required this.description,
     required this.address,
     required this.city,
@@ -131,6 +132,7 @@ class RentalListing {
   factory RentalListing.fromJson(Map<String, dynamic> json) => RentalListing(
     slug: json['slug']?.toString() ?? '',
     title: json['title']?.toString() ?? '',
+    ownerName: json['owner_name']?.toString().trim() ?? '',
     description: json['description']?.toString() ?? '',
     address: json['address']?.toString() ?? '',
     city: json['city']?.toString() ?? '',
@@ -151,6 +153,7 @@ class RentalListing {
 
   final String slug;
   final String title;
+  final String ownerName;
   final String description;
   final String address;
   final String city;
@@ -189,10 +192,15 @@ class RentalPhoto {
 }
 
 class RentalApiException implements Exception {
-  const RentalApiException(this.message, [this.errors = const {}]);
+  const RentalApiException(
+    this.message, [
+    this.errors = const {},
+    this.statusCode,
+  ]);
 
   final String message;
   final Map<String, String> errors;
+  final int? statusCode;
 }
 
 class InspectionRequestSubmission {
@@ -291,6 +299,7 @@ class RentalApi {
       throw RentalApiException(
         details.isEmpty ? message : '$message $details',
         errors,
+        response.statusCode,
       );
     }
     return body;
@@ -413,19 +422,20 @@ class RentalApi {
     return launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
-  Future<void> verifyInspectionPayment({
+  Future<bool> verifyInspectionPayment({
     required RentalListing listing,
     required String email,
     required String reference,
   }) async {
-    final result = await _post(
-      '/api/public/listings/${Uri.encodeComponent(listing.slug)}/inspection-payments/verify/',
-      {'email': email, 'reference': reference},
-    );
-    if (result['verified'] != true || result['reference'] != reference) {
-      throw const RentalApiException(
-        'Paystack has not confirmed this payment yet. Complete checkout, then verify again.',
+    try {
+      final result = await _post(
+        '/api/public/listings/${Uri.encodeComponent(listing.slug)}/inspection-payments/verify/',
+        {'email': email, 'reference': reference},
       );
+      return result['verified'] == true && result['reference'] == reference;
+    } on RentalApiException catch (error) {
+      if (error.statusCode == 402) return false;
+      rethrow;
     }
   }
 
@@ -483,6 +493,7 @@ class RentalApi {
     final details = [
       'Inspection request',
       'Property: ${listing.title}',
+      'Owner / landlord: ${listing.ownerName.isEmpty ? 'Not specified' : listing.ownerName}',
       'Location: ${listing.location}',
       if (listing.description.isNotEmpty)
         'Property details: ${listing.description}',
@@ -2378,12 +2389,15 @@ class _InspectionPaymentDialogState extends State<_InspectionPaymentDialog> {
   final _formKey = GlobalKey<FormState>();
   final _email = TextEditingController();
   InspectionPaymentCheckout? _checkout;
+  Timer? _verificationTimer;
+  bool _verificationInFlight = false;
   bool _submitting = false;
   String? _error;
   String? _message;
 
   @override
   void dispose() {
+    _verificationTimer?.cancel();
     _email.dispose();
     super.dispose();
   }
@@ -2436,12 +2450,13 @@ class _InspectionPaymentDialogState extends State<_InspectionPaymentDialog> {
       if (!mounted) return;
       setState(() {
         _message = opened
-            ? 'Complete payment in Paystack, then return here to verify it.'
+            ? 'Waiting for Paystack to confirm. The inspection form will open automatically once payment succeeds.'
             : null;
         _error = opened
             ? null
             : 'Could not open Paystack checkout. Tap Open Paystack to retry.';
       });
+      if (opened) _startAutomaticVerification();
     } catch (error, stackTrace) {
       debugPrint('Opening Paystack checkout failed: $error\n$stackTrace');
       if (mounted) {
@@ -2455,22 +2470,27 @@ class _InspectionPaymentDialogState extends State<_InspectionPaymentDialog> {
     }
   }
 
+  void _startAutomaticVerification() {
+    _verificationTimer?.cancel();
+    _verificationTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(_verifyPayment()),
+    );
+  }
+
   Future<void> _verifyPayment() async {
     final checkout = _checkout;
-    if (checkout == null) return;
-    setState(() {
-      _submitting = true;
-      _error = null;
-      _message = null;
-    });
+    if (checkout == null || _verificationInFlight || !mounted) return;
+    _verificationInFlight = true;
     try {
       final email = _email.text.trim();
-      await widget.api.verifyInspectionPayment(
+      final verified = await widget.api.verifyInspectionPayment(
         listing: widget.listing,
         email: email,
         reference: checkout.reference,
       );
-      if (mounted) {
+      if (verified && mounted) {
+        _verificationTimer?.cancel();
         Navigator.pop(
           context,
           InspectionPaymentAuthorization(
@@ -2480,18 +2500,25 @@ class _InspectionPaymentDialogState extends State<_InspectionPaymentDialog> {
         );
       }
     } on RentalApiException catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (mounted) {
+        setState(() {
+          _error = error.message;
+          _message =
+              'We will keep checking automatically while you complete payment.';
+        });
+      }
     } catch (error, stackTrace) {
       debugPrint(
         'Verifying Paystack inspection payment failed: $error\n$stackTrace',
       );
       if (mounted) {
         setState(
-          () => _error = 'Could not verify this payment. Please try again.',
+          () => _error =
+              'Could not check payment status. We will keep trying automatically.',
         );
       }
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      _verificationInFlight = false;
     }
   }
 
@@ -2509,6 +2536,11 @@ class _InspectionPaymentDialogState extends State<_InspectionPaymentDialog> {
             children: [
               Text(
                 '${widget.listing.title} · ${widget.listing.city}, ${widget.listing.state}',
+                style: const TextStyle(color: _muted),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Owner / landlord: ${widget.listing.ownerName.isEmpty ? 'Contact the property owner or landlord via WhatsApp' : widget.listing.ownerName}',
                 style: const TextStyle(color: _muted),
               ),
               const SizedBox(height: 12),
@@ -2551,22 +2583,15 @@ class _InspectionPaymentDialogState extends State<_InspectionPaymentDialog> {
       if (_checkout != null)
         TextButton(
           onPressed: _submitting ? null : _openCheckout,
-          child: const Text('Open Paystack'),
+          child: const Text('Reopen Paystack'),
         ),
-      FilledButton(
-        onPressed: _submitting
-            ? null
-            : _checkout == null
-            ? _openCheckout
-            : _verifyPayment,
-        child: Text(
-          _submitting
-              ? 'Please wait…'
-              : _checkout == null
-              ? 'Pay ₦5,000 with Paystack'
-              : 'I’ve paid — verify payment',
+      if (_checkout == null)
+        FilledButton(
+          onPressed: _submitting ? null : _openCheckout,
+          child: Text(
+            _submitting ? 'Please wait…' : 'Pay ₦5,000 with Paystack',
+          ),
         ),
-      ),
     ],
   );
 }
@@ -2723,6 +2748,11 @@ class _InspectionDialogState extends State<_InspectionDialog> {
             children: [
               Text(
                 '${widget.listing.title} · ${widget.listing.city}, ${widget.listing.state}',
+                style: const TextStyle(color: _muted),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Owner / landlord: ${widget.listing.ownerName.isEmpty ? 'Contact the property owner or landlord via WhatsApp' : widget.listing.ownerName}',
                 style: const TextStyle(color: _muted),
               ),
               const SizedBox(height: 8),

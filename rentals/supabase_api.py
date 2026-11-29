@@ -175,6 +175,33 @@ def public_listings(
     return result
 
 
+def owner_names_for_listings(owner_ids):
+    user_ids = sorted({str(owner_id) for owner_id in owner_ids if owner_id})
+    if not user_ids:
+        return {}
+    profiles = (
+        admin_client()
+        .table("rental_api_owner_profiles")
+        .select("user_id,first_name,last_name")
+        .in_("user_id", user_ids)
+        .execute()
+        .data
+        or []
+    )
+    return {
+        str(profile["user_id"]): " ".join(
+            name
+            for name in (
+                str(profile.get("first_name") or "").strip(),
+                str(profile.get("last_name") or "").strip(),
+            )
+            if name
+        )
+        for profile in profiles
+        if profile.get("user_id")
+    }
+
+
 def listing_by_slug(slug, *, published_only=False):
     query = admin_client().table("rental_listings").select("*").eq("slug", slug)
     if published_only:

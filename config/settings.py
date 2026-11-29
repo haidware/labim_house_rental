@@ -112,7 +112,7 @@ RENTAL_ADMIN_WHATSAPP = os.getenv(
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
 PAYSTACK_CALLBACK_URL = os.getenv(
     "PAYSTACK_CALLBACK_URL",
-    "https://naijarooms.com/",
+    "https://rental.naijarooms.com/",
 ).strip()
 if SUPABASE_API_ENABLED and not (
     RENTAL_STAFF_USERNAME and RENTAL_STAFF_PASSWORD

@@ -575,6 +575,7 @@ void main() {
     final whatsappUris = <Uri>[];
     final paystackUris = <Uri>[];
     final requestFlow = <String>[];
+    var verificationAttempts = 0;
     const paymentReference = 'NRINS-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -609,6 +610,17 @@ void main() {
               }
               if (request.url.path.endsWith('/inspection-payments/verify/')) {
                 requestFlow.add('verify-payment');
+                verificationAttempts++;
+                if (verificationAttempts == 1) {
+                  return http.Response(
+                    jsonEncode({
+                      'error':
+                          'Paystack has not confirmed this payment yet. Complete checkout, then verify again.',
+                    }),
+                    402,
+                    headers: {'content-type': 'application/json'},
+                  );
+                }
                 return http.Response(
                   jsonEncode({'verified': true, 'reference': paymentReference}),
                   200,
@@ -664,6 +676,7 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.text('Owner / landlord: Property Owner'), findsOneWidget);
     expect(find.text('Full name'), findsNothing);
     await tester.enterText(
       find.byType(TextFormField).first,
@@ -679,8 +692,13 @@ void main() {
       ),
       isEmpty,
     );
-    await tester.tap(find.text('I’ve paid — verify payment'));
+    await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
+    expect(find.text('Full name'), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(verificationAttempts, 2);
+    expect(find.text('Full name'), findsOneWidget);
     expect(
       find.textContaining('You must tap Send in WhatsApp'),
       findsOneWidget,
@@ -730,6 +748,10 @@ void main() {
     expect(
       whatsappUris.single.queryParameters['text'],
       contains('Property: Verified family home'),
+    );
+    expect(
+      whatsappUris.single.queryParameters['text'],
+      contains('Owner / landlord: Property Owner'),
     );
     expect(
       whatsappUris.single.queryParameters['text'],
@@ -812,10 +834,13 @@ void main() {
     );
     await tester.tap(find.text('Pay ₦5,000 with Paystack'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('I’ve paid — verify payment'));
+    await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Paystack has not confirmed'), findsOneWidget);
+    expect(
+      find.textContaining('Waiting for Paystack to confirm'),
+      findsOneWidget,
+    );
     expect(find.text('Full name'), findsNothing);
     expect(
       requests.where(
@@ -842,6 +867,7 @@ http.Response _listingResponse() => http.Response(
         'id': 'listing-1',
         'slug': 'verified-family-home',
         'title': 'Verified family home',
+        'owner_name': 'Property Owner',
         'description': 'A verified home.',
         'address': '12 Test Street',
         'city': 'Lagos',
@@ -873,6 +899,7 @@ http.Response _landListingResponse() => http.Response(
         'id': 'land-1',
         'slug': 'lekki-land',
         'title': 'Lekki plot',
+        'owner_name': 'Landlord Name',
         'description': 'Verified residential land.',
         'address': 'Lekki Phase 1',
         'city': 'Lagos',

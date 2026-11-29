@@ -14,7 +14,7 @@ from PIL import Image
 
 from . import api_views
 from .models import OwnerProfile
-from .supabase_api import public_listings
+from .supabase_api import owner_names_for_listings, public_listings
 
 
 @override_settings(
@@ -86,43 +86,74 @@ class SupabaseApiWorkflowTests(TestCase):
             query.eq.call_args_list,
         )
 
+    def test_owner_names_for_listings_returns_public_names_only(self):
+        client = MagicMock()
+        query = client.table.return_value.select.return_value
+        query.in_.return_value = query
+        query.execute.return_value.data = [
+            {
+                "user_id": "owner-1",
+                "first_name": "Amina",
+                "last_name": "Owner",
+                "email": "private@example.com",
+            },
+            {"user_id": "owner-2", "first_name": "Landlord", "last_name": ""},
+        ]
+        with patch("rentals.supabase_api.admin_client", return_value=client):
+            names = owner_names_for_listings(["owner-2", "owner-1", "owner-1"])
+            empty_names = owner_names_for_listings([None, ""])
+
+        self.assertEqual(
+            names,
+            {"owner-1": "Amina Owner", "owner-2": "Landlord"},
+        )
+        self.assertEqual(empty_names, {})
+        query.in_.assert_called_once_with("user_id", ["owner-1", "owner-2"])
+
     def test_public_listings_api_filters_and_returns_csrf_token(self):
-        with patch(
-            "rentals.api_views.public_listings",
-            return_value=[
-                {
-                    "id": 1,
-                    "slug": "lekki-home",
-                    "title": "Lekki family home",
-                    "description": "A test listing.",
-                    "address": "Lekki Phase 1",
-                    "city": "Lagos",
-                    "state": "Lagos",
-                    "property_type": "House",
-                    "bedrooms": 3,
-                    "bathrooms": 2,
-                    "annual_rent": 1_200_000,
-                    "video_url": "https://storage.example/house.mp4",
-                    "landlord_whatsapp": "+2348099999999",
-                    "photos": [
-                        {"image": "https://storage.example/house.jpg", "caption": ""}
-                    ],
-                },
-                {
-                    "id": 2,
-                    "slug": "abuja-home",
-                    "title": "Abuja family home",
-                    "description": "Another listing.",
-                    "address": "Maitama",
-                    "city": "Abuja",
-                    "state": "FCT",
-                    "property_type": "House",
-                    "bedrooms": 3,
-                    "bathrooms": 2,
-                    "annual_rent": 1_200_000,
-                    "photos": [],
-                },
-            ],
+        with (
+            patch(
+                "rentals.api_views.public_listings",
+                return_value=[
+                    {
+                        "id": 1,
+                        "slug": "lekki-home",
+                        "title": "Lekki family home",
+                        "description": "A test listing.",
+                        "address": "Lekki Phase 1",
+                        "city": "Lagos",
+                        "state": "Lagos",
+                        "property_type": "House",
+                        "bedrooms": 3,
+                        "bathrooms": 2,
+                        "annual_rent": 1_200_000,
+                        "video_url": "https://storage.example/house.mp4",
+                        "owner_auth_id": "owner-1",
+                        "landlord_whatsapp": "+2348099999999",
+                        "photos": [
+                            {"image": "https://storage.example/house.jpg", "caption": ""}
+                        ],
+                    },
+                    {
+                        "id": 2,
+                        "slug": "abuja-home",
+                        "title": "Abuja family home",
+                        "description": "Another listing.",
+                        "address": "Maitama",
+                        "city": "Abuja",
+                        "state": "FCT",
+                        "property_type": "House",
+                        "bedrooms": 3,
+                        "bathrooms": 2,
+                        "annual_rent": 1_200_000,
+                        "photos": [],
+                    },
+                ],
+            ),
+            patch(
+                "rentals.api_views.owner_names_for_listings",
+                return_value={"owner-1": "Amina Owner"},
+            ),
         ):
             response = self.client.get(
                 reverse("public_api_listings"),
@@ -142,6 +173,7 @@ class SupabaseApiWorkflowTests(TestCase):
             "https://storage.example/house.mp4",
         )
         self.assertEqual(data["listings"][0]["monthly_rent"], 100000)
+        self.assertEqual(data["listings"][0]["owner_name"], "Amina Owner")
         self.assertNotIn("landlord_whatsapp", data["listings"][0])
         self.assertTrue(data["csrf_token"])
         self.assertIn("csrftoken", response.cookies)
