@@ -16,6 +16,9 @@ import 'whatsapp_window_stub.dart'
 import 'payment_callback_stub.dart'
     if (dart.library.js_interop) 'payment_callback_web.dart'
     as payment_callback;
+import 'paystack_window_stub.dart'
+    if (dart.library.js_interop) 'paystack_window_web.dart'
+    as paystack_window;
 
 const _navy = Color(0xFF153D4C);
 const _teal = Color(0xFF17607A);
@@ -453,6 +456,10 @@ class RentalApi {
   Future<bool> launchPaystackCheckout(Uri uri) {
     final launcher = _paystackLauncher;
     if (launcher != null) return launcher(uri);
+    if (kIsWeb) {
+      paystack_window.navigateToPaystack(uri.toString());
+      return Future.value(true);
+    }
     return launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
