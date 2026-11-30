@@ -759,6 +759,46 @@ class _RentalHomePageState extends State<RentalHomePage> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _showInstallInstructions() => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Add NaijaRooms to your home screen'),
+      content: const SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'iPhone or iPad',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            SizedBox(height: 6),
+            Text(
+              'Open this page in Safari, tap Share, choose Add to Home Screen, then tap Add. If you opened it inside another app, choose Open in Safari first.',
+            ),
+            SizedBox(height: 16),
+            Text('Android', style: TextStyle(fontWeight: FontWeight.w700)),
+            SizedBox(height: 6),
+            Text(
+              'Open this page in Chrome, tap the menu (⋮), then choose Install app or Add to Home screen.',
+            ),
+            SizedBox(height: 16),
+            Text(
+              'Open NaijaRooms from the new home-screen icon to use it without the browser address bar. Paystack may still show browser controls during secure checkout.',
+              style: TextStyle(color: _muted),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Got it'),
+        ),
+      ],
+    ),
+  );
+
   void _changePage(int page) {
     if (page == _currentPage) return;
     setState(() => _currentPage = page);
@@ -1035,6 +1075,14 @@ class _RentalHomePageState extends State<RentalHomePage> {
                   ),
                 ),
                 const Spacer(),
+                Tooltip(
+                  message: 'Install NaijaRooms',
+                  child: IconButton(
+                    onPressed: _showInstallInstructions,
+                    icon: const Icon(Icons.install_mobile_outlined, size: 19),
+                    color: const Color(0xFFC1D5D9),
+                  ),
+                ),
                 Tooltip(
                   message: 'Owner sign in',
                   child: IconButton(

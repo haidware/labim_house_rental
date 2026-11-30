@@ -142,6 +142,13 @@ void main() {
         tester.getTopLeft(find.byIcon(Icons.home_outlined).last).dy,
       );
       expect(find.text('Find your next home'), findsOneWidget);
+      await tester.tap(find.byTooltip('Install NaijaRooms'));
+      await tester.pumpAndSettle();
+      expect(find.text('Add NaijaRooms to your home screen'), findsOneWidget);
+      expect(find.textContaining('Open this page in Safari'), findsOneWidget);
+      expect(find.textContaining('Open this page in Chrome'), findsOneWidget);
+      await tester.tap(find.text('Got it'));
+      await tester.pumpAndSettle();
       final listHomeButton = find.text('List a home for rent');
       expect(listHomeButton, findsOneWidget);
       expect(tester.getTopLeft(listHomeButton).dy, lessThan(844));
