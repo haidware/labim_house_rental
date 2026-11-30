@@ -66,7 +66,12 @@ from .upload_limits import (
 
 logger = logging.getLogger(__name__)
 
-INSPECTION_FEE_KOBO = 5_000_000
+INSPECTION_FEE_KOBO = 5_000 * 100
+LEGACY_INSPECTION_FEE_KOBO = 50_000 * 100
+VALID_INSPECTION_PAYMENT_AMOUNTS_KOBO = {
+    INSPECTION_FEE_KOBO,
+    LEGACY_INSPECTION_FEE_KOBO,
+}
 INSPECTION_PAYMENT_REFERENCE_PATTERN = re.compile(r"^NRINS-[a-f0-9]{32}$")
 PAYSTACK_API_BASE = "https://api.paystack.co"
 
@@ -160,7 +165,7 @@ def _verified_inspection_payment(reference, email, listing):
     customer = data.get("customer") or {}
     if (
         data.get("reference") != reference
-        or data.get("amount") != INSPECTION_FEE_KOBO
+        or data.get("amount") not in VALID_INSPECTION_PAYMENT_AMOUNTS_KOBO
         or data.get("currency") != "NGN"
         or not isinstance(customer, dict)
         or not str(customer.get("email", "")).strip()
@@ -748,7 +753,7 @@ def public_api_inspection_request(request, slug):
             status=402,
         )
     try:
-        _verified_inspection_payment(
+        payment = _verified_inspection_payment(
             payment_reference,
             form.cleaned_data["email"],
             listing,
@@ -779,7 +784,7 @@ def public_api_inspection_request(request, slug):
         "status": "new",
         "staff_notes": "",
         "payment_reference": payment_reference,
-        "payment_amount_kobo": INSPECTION_FEE_KOBO,
+        "payment_amount_kobo": payment["amount"],
         "payment_currency": "NGN",
     })
     try:
@@ -1686,12 +1691,13 @@ def staff_update_record(request, record_type, record_id):
                     return redirect("staff_records")
                 if (
                     not inspection.get("payment_reference")
-                    or inspection.get("payment_amount_kobo") != INSPECTION_FEE_KOBO
+                    or inspection.get("payment_amount_kobo")
+                    not in VALID_INSPECTION_PAYMENT_AMOUNTS_KOBO
                     or inspection.get("payment_currency") != "NGN"
                 ):
                     messages.error(
                         request,
-                        "This request has no verified ₦5,000 payment to refund.",
+                        "This request has no verified inspection payment to refund.",
                     )
                     return redirect("staff_records")
             values["refund_status"] = refund_status

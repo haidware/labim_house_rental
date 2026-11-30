@@ -525,6 +525,7 @@ class SupabaseApiWorkflowTests(TestCase):
             "transaction_type": "rent",
             "landlord_whatsapp": "+2348099999999",
         }
+        verify_payment.return_value = {"amount": 5_000_000}
         response = self.client.post(
             reverse("public_api_inspection_request", args=("lagos-home",)),
             data={
@@ -565,6 +566,7 @@ class SupabaseApiWorkflowTests(TestCase):
             "transaction_type": "sale",
             "landlord_whatsapp": "+2348099999999",
         }
+        verify_payment.return_value = {"amount": 500_000}
         response = self.client.post(
             reverse("public_api_inspection_request", args=("lekki-land",)),
             data={
@@ -581,6 +583,10 @@ class SupabaseApiWorkflowTests(TestCase):
         self.assertEqual(
             insert_record.call_args.args[1]["listing_id"],
             "land-1",
+        )
+        self.assertEqual(
+            insert_record.call_args.args[1]["payment_amount_kobo"],
+            500_000,
         )
         verify_payment.assert_called_once()
 
@@ -626,7 +632,7 @@ class SupabaseApiWorkflowTests(TestCase):
         self.assertEqual(path, "transaction/initialize")
         payload = paystack_request.call_args.kwargs["payload"]
         self.assertEqual(payload["email"], "guest@example.com")
-        self.assertEqual(payload["amount"], 5_000_000)
+        self.assertEqual(payload["amount"], 500_000)
         self.assertEqual(payload["currency"], "NGN")
         self.assertEqual(payload["metadata"]["listing_id"], "listing-1")
         self.assertEqual(payload["metadata"]["listing_slug"], "lagos-home")
@@ -661,7 +667,7 @@ class SupabaseApiWorkflowTests(TestCase):
         paystack_request.return_value = {
             "status": "success",
             "reference": reference,
-            "amount": 5_000_000,
+            "amount": 500_000,
             "currency": "NGN",
             "customer": {"email": "guest@example.com"},
             "metadata": {
@@ -915,6 +921,18 @@ class SupabaseApiWorkflowTests(TestCase):
                     "status": "new",
                     "refund_status": "not_requested",
                     "payment_reference": "NRINS-" + "a" * 32,
+                    "payment_amount_kobo": 500_000,
+                    "payment_currency": "NGN",
+                },
+                {
+                    "id": 42,
+                    "listing_id": 17,
+                    "guest_name": "Legacy Guest",
+                    "email": "legacy@example.com",
+                    "phone": "+2348012345679",
+                    "status": "new",
+                    "refund_status": "not_requested",
+                    "payment_reference": "NRINS-" + "b" * 32,
                     "payment_amount_kobo": 5_000_000,
                     "payment_currency": "NGN",
                 },
@@ -971,6 +989,7 @@ class SupabaseApiWorkflowTests(TestCase):
         self.assertContains(response, "All time: 12 views / 8 unique visitors")
         self.assertContains(response, "All time: 5 views / 4 unique visitors")
         self.assertContains(response, "₦5,000 paid")
+        self.assertContains(response, "₦50,000 paid (legacy checkout)")
         self.assertContains(response, "Refund decision")
         self.assertContains(response, "Refunds require staff confirmation")
 
@@ -992,7 +1011,7 @@ class SupabaseApiWorkflowTests(TestCase):
             {"id": 17, "status": "published"},
         ],
     )
-    def test_staff_can_approve_refund_for_paid_property_still_listed(
+    def test_staff_can_approve_refund_for_legacy_payment_when_property_is_listed(
         self,
         row_by_id,
         update_record,
@@ -1037,7 +1056,7 @@ class SupabaseApiWorkflowTests(TestCase):
                 "listing_id": 17,
                 "refund_status": "not_requested",
                 "payment_reference": "NRINS-" + "a" * 32,
-                "payment_amount_kobo": 5_000_000,
+                "payment_amount_kobo": 500_000,
                 "payment_currency": "NGN",
             },
             {"id": 17, "status": "rented"},
@@ -1121,7 +1140,7 @@ class SupabaseApiWorkflowTests(TestCase):
                 "listing_id": 17,
                 "refund_status": "eligible",
                 "payment_reference": "NRINS-" + "a" * 32,
-                "payment_amount_kobo": 5_000_000,
+                "payment_amount_kobo": 500_000,
                 "payment_currency": "NGN",
             },
             {"id": 17, "status": "published"},

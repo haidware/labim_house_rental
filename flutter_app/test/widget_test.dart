@@ -601,7 +601,7 @@ void main() {
                     'authorization_url':
                         'https://checkout.paystack.com/checkout-token',
                     'reference': paymentReference,
-                    'amount_kobo': 5000000,
+                    'amount_kobo': 500000,
                     'currency': 'NGN',
                   }),
                   201,

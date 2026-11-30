@@ -86,11 +86,14 @@
                   <td>{{ item.listing.title|default:"Listing unavailable" }}<br>{{ item.preferred_date|default:"Date not specified" }}</td>
                   <td>{{ item.phone }}</td>
                   <td>
-                    {% if item.payment_amount_kobo == 5000000 and item.payment_currency == "NGN" %}
+                    {% if item.payment_amount_kobo == 500000 and item.payment_currency == "NGN" %}
                       ₦5,000 paid<br>
                       Reference: {{ item.payment_reference }}
+                    {% elif item.payment_amount_kobo == 5000000 and item.payment_currency == "NGN" %}
+                      ₦50,000 paid (legacy checkout)<br>
+                      Reference: {{ item.payment_reference }}
                     {% else %}
-                      No verified ₦5,000 payment
+                      No verified inspection payment
                     {% endif %}
                     <br>Refund: {{ item.refund_status_display|default:"Not requested" }}
                     {% if item.refund_reference %}<br>Refund reference: {{ item.refund_reference }}{% endif %}
